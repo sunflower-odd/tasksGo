@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"ledger"
 	"log"
 	"net/http"
@@ -175,4 +176,53 @@ func (h *Handler) getReportSummary(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, report)
+}
+
+func (h *Handler) createTransactionsBulk(w http.ResponseWriter, r *http.Request) {
+	// Эндпоинт Gateway
+	const defaultWorkers = 4
+	// читаем
+	var req []CreateTransactionRequest
+	decoder := json.NewDecoder(r.Body)
+	if err := decoder.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req == nil {
+		writeError(w, http.StatusBadRequest, "expected a JSON array of transactions")
+		return
+	}
+
+	var extra json.RawMessage
+	if err := decoder.Decode(&extra); err != io.EOF {
+		writeError(w, http.StatusBadRequest, "request body must contain exactly one JSON array")
+		return
+	}
+
+	// DTO → доменная модель
+	transactions := make([]ledger.Transaction, 0, len(req))
+	for _, request := range req {
+		tx, err := request.TransactionToDomain()
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		transactions = append(transactions, tx)
+	}
+
+	summary, err := h.svc.ImportTransactions(r.Context(), transactions, defaultWorkers)
+	// JSON-ответ
+	if writeContextError(w, r) {
+		return
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		writeError(w, http.StatusGatewayTimeout, "request canceled or timed out")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, summary)
 }

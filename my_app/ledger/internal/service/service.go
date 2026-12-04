@@ -17,6 +17,14 @@ type FinanceService interface {
 	AddTransaction(ctx context.Context, tx domain.Transaction) (domain.Transaction, error)
 	ListTransactions(ctx context.Context) ([]domain.Transaction, error)
 	GetReportSummary(ctx context.Context, from, to string) (domain.Report, error)
+	ImportTransactions(ctx context.Context, txs []domain.Transaction, workers int) (summary struct {
+		Accepted int `json:"accepted"`
+		Rejected int `json:"rejected"`
+		Errors   []struct {
+			Index int    `json:"index"`
+			Error string `json:"error"`
+		} `json:"errors"`
+	}, err error)
 }
 
 type financeService struct {
@@ -170,6 +178,102 @@ func (s *financeService) ListBudgets(ctx context.Context) ([]domain.Budget, erro
 
 func (s *financeService) ListTransactions(ctx context.Context) ([]domain.Transaction, error) {
 	return s.expenses.List(ctx)
+}
+
+func (s *financeService) ImportTransactions(ctx context.Context, txs []domain.Transaction, workers int) (summary struct {
+	Accepted int `json:"accepted"`
+	Rejected int `json:"rejected"`
+	Errors   []struct {
+		Index int    `json:"index"`
+		Error string `json:"error"`
+	} `json:"errors"`
+}, err error) {
+	type itemError = struct {
+		Index int    `json:"index"`
+		Error string `json:"error"`
+	}
+	summary.Errors = []itemError{}
+
+	if ctx.Err() != nil || len(txs) == 0 {
+		return summary, ctx.Err()
+	}
+
+	// Конвейер Ledger
+	type job struct {
+		index int
+		tx    domain.Transaction
+		slot  chan struct{}
+	}
+	type result struct {
+		index int
+		err   error
+	}
+	jobs := make(chan job)
+	results := make(chan result)
+
+	// Потокобезопасный процесс
+	collected := make(chan struct{})
+	var summaryMu sync.Mutex
+
+	// WaitGroup и коллектор
+	// Собираем результаты воркеров, обновляем счётчики и сохраняем ошибки с индексами.
+	go func() {
+		for outcome := range results {
+			summaryMu.Lock()
+			if outcome.err == nil {
+				summary.Accepted++
+			} else {
+				summary.Rejected++
+				summary.Errors = append(summary.Errors, itemError{Index: outcome.index, Error: outcome.err.Error()})
+			}
+			summaryMu.Unlock()
+		}
+		close(collected)
+	}()
+	// Запускаем воркеры и отслеживаем их завершение через WaitGroup
+	var wg sync.WaitGroup
+	for range min(workers, len(txs)) {
+		wg.Go(func() {
+			for task := range jobs {
+				// Контекст и отмена
+				select {
+				case <-ctx.Done():
+					return
+				case task.slot <- struct{}{}:
+				}
+				err := ctx.Err()
+				if err == nil {
+					_, err = s.AddTransaction(ctx, task.tx)
+				}
+				<-task.slot
+				if err != nil && errors.Is(err, ctx.Err()) {
+					return
+				}
+				results <- result{index: task.index, err: err}
+			}
+		})
+	}
+
+	// Отправляем задания воркерам, назначая один слот на категорию. При отмене запроса прекращаем отправку.
+	categorySlots := make(map[string]chan struct{})
+sendJobs:
+	for index, tx := range txs {
+		slot := categorySlots[tx.Category]
+		if slot == nil {
+			slot = make(chan struct{}, 1)
+			categorySlots[tx.Category] = slot
+		}
+		select {
+		case <-ctx.Done():
+			break sendJobs
+		case jobs <- job{index: index, tx: tx, slot: slot}:
+		}
+	}
+	close(jobs)
+	wg.Wait()
+	close(results)
+	<-collected
+	return summary, ctx.Err()
 }
 
 func (s *financeService) AddTransaction(ctx context.Context, tx domain.Transaction) (domain.Transaction, error) {

@@ -49,6 +49,7 @@ go run .
 |-------|-----------------------|---------------------------------------------|
 | GET   | `/ping`                | health-check, `200 OK`, тело `pong`         |
 | POST  | `/api/transactions`    | создать транзакцию                          |
+| POST  | `/api/transactions/bulk` | импортировать пакет транзакций           |
 | GET   | `/api/transactions`    | список всех транзакций                      |
 | POST  | `/api/budgets`         | создать (или обновить) бюджет по категории  |
 | GET   | `/api/budgets`         | список всех бюджетов                        |
@@ -102,6 +103,27 @@ curl -X POST http://localhost:8083/api/transactions \
 ```json
 {"id":1,"amount":450,"category":"еда","description":"ланч","date":"2025-09-10"}
 ```
+
+### Импортировать пакет транзакций
+
+Тело запроса — массив объектов того же формата, что у одиночного POST. Число
+воркеров задано в коде и равно `4`.
+
+```bash
+curl -i -X POST http://localhost:8083/api/transactions/bulk \
+  -H "Content-Type: application/json" \
+  -d '[{"amount":60,"category":"bulk-demo","date":"2025-09-10"},
+       {"amount":-1,"category":"bulk-demo","date":"2025-09-10"}]'
+```
+
+Если у `bulk-demo` достаточно бюджета, ответ `200 OK` выглядит так:
+
+```json
+{"accepted":1,"rejected":1,"errors":[{"index":1,"error":"amount must be greater than 0!"}]}
+```
+
+Индексы начинаются с нуля. Ошибки отдельных транзакций входят в сводку с `200 OK`.
+Некорректное тело запроса даёт `400`, отмена или таймаут — `504` с полем `error`.
 
 ### Получить список транзакций
 
