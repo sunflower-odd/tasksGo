@@ -45,7 +45,7 @@ go run .
 
 ## Запуск через Docker Compose
 
-Команды выполняются из корня репозитория `tasksGo`. Compose запускает PostgreSQL и
+Команды выполняются из каталога `my_app`. Compose запускает PostgreSQL и
 Gateway на порту `8080`. Gateway использует Ledger как Go-библиотеку.
 
 1. Запустить PostgreSQL командой `docker compose up -d db` и дождаться статуса
@@ -54,7 +54,7 @@ Gateway на порту `8080`. Gateway использует Ledger как Go-б
 
    ```bash
    export DATABASE_URL='postgres://postgres:postgres@localhost:5432/cashapp?sslmode=disable'
-   goose -dir my_app/ledger/migrations postgres "$DATABASE_URL" up
+   goose -dir ledger/migrations postgres "$DATABASE_URL" up
    ```
 
    Строка `DATABASE_URL` должна соответствовать настройкам PostgreSQL и порту,
@@ -74,8 +74,8 @@ Gateway на порту `8080`. Gateway использует Ledger как Go-б
 Для отдельного запуска Gateway требуется работающий PostgreSQL с применёнными миграциями.
 
 ```bash
-docker build -t cashapp-gateway -f my_app/gateway/Dockerfile my_app
-docker build -t cashapp-ledger my_app/ledger
+docker build -t cashapp-gateway -f gateway/Dockerfile .
+docker build -t cashapp-ledger ledger
 docker compose stop gateway
 docker run --rm --network cashapp_default -p 8080:8080 \
   -e 'DATABASE_URL=postgres://postgres:postgres@db:5432/cashapp?sslmode=disable' \

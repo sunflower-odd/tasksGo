@@ -19,7 +19,7 @@ services:
 
   gateway:
     build:
-      context: ./my_app
+      context: .
       dockerfile: gateway/Dockerfile
     ports:
       - "8080:8080"
