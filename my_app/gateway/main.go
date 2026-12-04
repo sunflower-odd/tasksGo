@@ -32,7 +32,11 @@ func main() {
 	api.RegisterRoutes(mux, handler)
 
 	logger := api.Logger(mux)
-	err = http.ListenAndServe(":8083", logger)
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8083"
+	}
+	err = http.ListenAndServe(":"+port, logger)
 	if err != nil {
 		panic(err)
 	}

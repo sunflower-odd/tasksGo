@@ -43,6 +43,47 @@ go run .
 Сервис слушает порт **8083**. Остановка: `Ctrl+C`. При старте в логе появится
 `Connected to database`. Если БД недоступна, gateway пишет ошибку и сразу завершается.
 
+## Запуск через Docker Compose
+
+Команды выполняются из корня репозитория `tasksGo`. Compose запускает PostgreSQL и
+Gateway на порту `8080`. Gateway использует Ledger как Go-библиотеку.
+
+1. Запустить PostgreSQL командой `docker compose up -d db` и дождаться статуса
+   `healthy` в выводе `docker compose ps db`.
+2. Применить миграции [Goose](../ledger/README.md#2-применить-миграции-goose) с хоста.
+
+   ```bash
+   export DATABASE_URL='postgres://postgres:postgres@localhost:5432/cashapp?sslmode=disable'
+   goose -dir my_app/ledger/migrations postgres "$DATABASE_URL" up
+   ```
+
+   Строка `DATABASE_URL` должна соответствовать настройкам PostgreSQL и порту,
+   опубликованному на хосте. Внутри сети Compose Gateway подключается к `db:5432`.
+3. Запустить Gateway командой `docker compose up -d gateway`.
+4. Проверить `/ping` из контейнера и с хоста. Ожидаемый ответ — `pong`.
+
+   ```bash
+   docker compose exec gateway wget -qO- http://127.0.0.1:8080/ping
+   curl -fsS http://localhost:8080/ping
+   ```
+
+Для проверки остальных эндпоинтов используются [примеры cURL](#примеры-curl) с портом `8080`.
+
+### Сборка образов и запуск Gateway через `docker run`
+
+Для отдельного запуска Gateway требуется работающий PostgreSQL с применёнными миграциями.
+
+```bash
+docker build -t cashapp-gateway -f my_app/gateway/Dockerfile my_app
+docker build -t cashapp-ledger my_app/ledger
+docker compose stop gateway
+docker run --rm --network cashapp_default -p 8080:8080 \
+  -e 'DATABASE_URL=postgres://postgres:postgres@db:5432/cashapp?sslmode=disable' \
+  cashapp-gateway
+```
+
+Для проверки запуска используется команда `curl -fsS http://localhost:8080/ping` в отдельном терминале.
+
 ## Эндпоинты
 
 | Метод | Путь                  | Описание                                   |
