@@ -6,25 +6,30 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"strconv"
 	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 
+	authv1 "gateway/auth/v1"
 	"gateway/internal/api"
 	ledgerv1 "gateway/ledger/v1"
 )
 
 func main() {
-	ownerID := int64(1)
-	if value := os.Getenv("OWNER_ID"); value != "" {
-		parsedID, err := strconv.ParseInt(value, 10, 64)
-		if err != nil || parsedID <= 0 {
-			log.Fatal("OWNER_ID must be a positive integer")
-		}
-		ownerID = parsedID
+	key := []byte(os.Getenv("JWT_SECRET"))
+	if len(key) < 32 {
+		log.Fatal("JWT_SECRET must be at least 32 bytes")
+	}
+
+	authAddr := os.Getenv("AUTH_ADDR")
+	if authAddr == "" {
+		authAddr = "localhost:50052"
+	}
+	authConn, err := grpc.NewClient(authAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		log.Fatalf("create Auth client: %v", err)
 	}
 
 	ledgerAddr := os.Getenv("LEDGER_ADDR")
@@ -52,13 +57,15 @@ func main() {
 	mux.HandleFunc("GET /ping", func(w http.ResponseWriter, _ *http.Request) {
 		w.Write([]byte("pong"))
 	})
-	api.RegisterRoutes(mux, api.NewHandler(ledgerv1.NewLedgerServiceClient(conn), ownerID))
+	api.RegisterAuthRoutes(mux, authv1.NewAuthServiceClient(authConn))
+	api.RegisterRoutes(mux, api.NewHandler(ledgerv1.NewLedgerServiceClient(conn)), key)
 
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8083"
 	}
 	err = http.ListenAndServe(":"+port, api.Logger(mux))
+	authConn.Close()
 	conn.Close()
 	log.Fatal(err)
 }

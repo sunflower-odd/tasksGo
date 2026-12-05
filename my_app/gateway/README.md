@@ -10,16 +10,21 @@ HTTP API для учёта транзакций и бюджетов. Gateway п�
 [Goose](../ledger/README.md#2-применить-миграции-goose).
 
 ```bash
-cp .env.example .env
-# При необходимости изменить параметры в .env.
+test -f .env || cp .env.example .env
+openssl rand -hex 32
+```
+
+Сгенерированное значение записывается в `JWT_SECRET` в локальном `.env`.
+Для Auth и Gateway используется один ключ. Затем запускаются сервисы.
+
+```bash
 docker compose up -d --wait db
 make migrate-up
 make compose-up
 curl -fsS http://localhost:8080/ping
-curl -fsS http://localhost:8080/api/transactions
 ```
 
-Compose запускает PostgreSQL, Ledger и Gateway. PostgreSQL и Gateway имеют
+Compose запускает PostgreSQL, Auth, Ledger и Gateway. PostgreSQL и Gateway имеют
 healthcheck. Для проверки из контейнера используется команда
 `docker compose exec gateway wget -qO- http://127.0.0.1:8080/ping`.
 В журнале Gateway появляется `Connected to Ledger at ledger:50051`.
@@ -28,21 +33,26 @@ healthcheck. Для проверки из контейнера использу�
 | Переменная | Назначение | Значение по умолчанию |
 |---|---|---|
 | `LEDGER_ADDR` | Адрес gRPC-сервера для Gateway | `ledger:50051` в Compose, `localhost:50051` при локальном запуске |
-| `OWNER_ID` | Владелец данных для локального запуска Gateway | `1` |
+| `AUTH_ADDR` | Адрес gRPC-сервера Auth для Gateway | `auth:50052` в Compose, `localhost:50052` при локальном запуске |
+| `AUTH_PORT` | Порт Auth внутри контейнера | `50052`, наружу не публикуется |
+| `JWT_SECRET` | Общий секрет подписи и проверки JWT, минимум 32 байта | Требуется задать в `.env` |
 | `LEDGER_PORT` | Порт Ledger внутри контейнера | `50051`, наружу не публикуется |
 | `GATEWAY_HOST_PORT` | Опубликованный HTTP-порт Gateway | `8080` |
 | `PORT` | Порт HTTP-сервера при локальном запуске Gateway | `8083`, внутри контейнера задан `8080` |
 | `POSTGRES_HOST_PORT` | Опубликованный порт PostgreSQL | `5432` |
 | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | Настройки PostgreSQL в Compose | `postgres`, `postgres`, `cashapp` |
-| `DATABASE_URL` | DSN для Goose и для локального запуска Ledger | Пример для хоста указан в `.env.example` |
-| `LEDGER_DATABASE_URL` | Переопределение DSN Ledger в Compose | По умолчанию собирается из настроек PostgreSQL с хостом `db:5432` |
+| `DATABASE_URL` | DSN для Goose и для запуска Auth и Ledger вне Compose | Пример для хоста указан в `.env.example` |
+| `COMPOSE_DATABASE_URL` | Общий DSN для Auth и Ledger в Compose | По умолчанию собирается из настроек PostgreSQL с хостом `db:5432` |
 
 После изменения порта или учётных данных PostgreSQL в `.env` необходимо
-обновить `DATABASE_URL` для Goose. При изменении `LEDGER_PORT` в `.env`
+обновить `DATABASE_URL` для Goose, чтобы миграции применялись к той же базе.
+При изменении `LEDGER_PORT` в `.env`
 адрес `LEDGER_ADDR` должен указывать на тот же порт.
 
-До подключения JWT все запросы Gateway используют один `OWNER_ID` из окружения.
-Миграция `00002_add_owner_id.sql` присваивает существующим бюджетам и транзакциям владельца `1`.
+Gateway передаёт в Ledger идентификатор пользователя из проверенного JWT.
+Данные, созданные до Auth, остаются в PostgreSQL под прежними идентификаторами.
+Миграция `00003_create_auth_users.sql` выделяет новым пользователям идентификаторы
+выше уже использованных, чтобы существующие записи не стали доступны новым аккаунтам.
 
 ## Локальный запуск без Compose
 
@@ -55,19 +65,30 @@ set +a
 go run ./ledger/cmd/ledger-server
 ```
 
-В отдельном терминале из `my_app` запустить Gateway.
+В отдельных терминалах из `my_app` запустить Auth и Gateway с одним секретом.
 
 ```bash
-LEDGER_ADDR=localhost:50051 go run ./gateway
+set -a
+source .env
+set +a
+go run ./auth
 ```
 
-Порт Gateway по умолчанию — `8083`. Для проверки стенда Compose в примерах
-ниже используется опубликованный порт `8080` или значение `GATEWAY_HOST_PORT`.
+```bash
+set -a
+source .env
+set +a
+AUTH_ADDR=localhost:50052 LEDGER_ADDR=localhost:50051 go run ./gateway
+```
+
+Порт Gateway по умолчанию — `8083`. Для Compose в примерах API используется
+`http://localhost:8080` или значение `GATEWAY_HOST_PORT`.
 
 ## gRPC-контракт и сборка
 
 Контракт `LedgerService` расположен в [`proto/ledger/v1/ledger.proto`](../proto/ledger/v1/ledger.proto).
-Код генерируется отдельно в `ledger/ledger/v1` и `gateway/ledger/v1`.
+Контракт `AuthService` находится в [`proto/auth/v1/auth.proto`](../proto/auth/v1/auth.proto).
+Код генерируется в модулях сервисов и в Gateway.
 Для генерации требуются `protoc` и два Go-плагина из `PATH`.
 
 ```bash
@@ -77,7 +98,7 @@ make proto
 make build
 ```
 
-`make build` сохраняет два бинаря в `bin/`. Миграции управляются командами
+`make build` сохраняет бинарные файлы Gateway, Ledger и Auth в `bin/`. Миграции управляются командами
 `make migrate-up` и `make migrate-down`.
 
 ## Эндпоинты
@@ -85,6 +106,8 @@ make build
 | Метод | Путь                  | Описание                                   |
 |-------|-----------------------|---------------------------------------------|
 | GET   | `/ping`                | health-check, `200 OK`, тело `pong`         |
+| POST  | `/api/auth/register`   | создать пользователя                       |
+| POST  | `/api/auth/login`      | получить JWT                               |
 | POST  | `/api/transactions`    | создать транзакцию                          |
 | POST  | `/api/transactions/bulk` | импортировать пакет транзакций           |
 | GET   | `/api/transactions`    | список всех транзакций                      |
@@ -94,12 +117,14 @@ make build
 
 Все ответы `/api/...` отдаются с заголовком
 `Content-Type: application/json; charset=utf-8`.
+Для операций с транзакциями, бюджетами и отчётами требуется `Authorization: Bearer <JWT>`.
 
 Ошибки возвращаются в формате `{"error": "описание ошибки"}` со статусом:
 
 - `400 Bad Request` — некорректный JSON или ошибка валидации (например,
   `amount <= 0`, пустая `category` или некорректная дата транзакции `YYYY-MM-DD`);
-- `409 Conflict` — превышение лимита бюджета по категории;
+- `401 Unauthorized` — недействительный или отсутствующий JWT, либо неверные данные для входа;
+- `409 Conflict` — превышение бюджета или занятое имя пользователя;
 - `400 Bad Request` для отчёта — нет `from`/`to`, даты не в формате `YYYY-MM-DD` или `from` позже `to`;
 - `500 Internal Server Error` — прочие непредвиденные ошибки.
 - `504 Gateway Timeout` — контекст запроса отменён или истёк таймаут.
@@ -119,18 +144,44 @@ Gateway передаёт в gRPC контекст с таймаутом **2 се
 
 ## Примеры cURL
 
+Для локального запуска используется `BASE_URL=http://localhost:8083`.
+Для Compose используется `BASE_URL=http://localhost:8080`.
+
 ### Health-check
 
 ```bash
-curl -i http://localhost:8083/ping
+curl -i "$BASE_URL/ping"
 ```
 
 Ожидается `HTTP/1.1 200 OK` и тело `pong`.
 
+### Зарегистрироваться и получить токен
+
+Допустимое имя включает от 3 до 32 строчных латинских букв, цифр или знаков
+подчёркивания. Длина пароля составляет от 12 до 72 байт.
+
+```bash
+BASE_URL=http://localhost:8080
+curl -fsS "$BASE_URL/api/auth/register" \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"cashapp_demo","password":"example-password-42"}'
+
+TOKEN=$(curl -fsS "$BASE_URL/api/auth/login" \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"cashapp_demo","password":"example-password-42"}' | jq -er .access_token)
+
+curl -fsS "$BASE_URL/api/transactions" -H "Authorization: Bearer $TOKEN"
+```
+
+Регистрация возвращает `201 Created` с идентификатором пользователя. Вход
+возвращает `200 OK` с полями `access_token`, `token_type` и `expires_in`.
+Токен действует один час. Для извлечения токена в примере используется `jq`.
+
 ### Создать транзакцию
 
 ```bash
-curl -X POST http://localhost:8083/api/transactions \
+curl -X POST "$BASE_URL/api/transactions" \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"amount":450,"category":"еда","description":"ланч","date":"2025-09-10"}'
 ```
@@ -147,7 +198,8 @@ curl -X POST http://localhost:8083/api/transactions \
 воркеров задано в коде и равно `4`.
 
 ```bash
-curl -i -X POST http://localhost:8083/api/transactions/bulk \
+curl -i -X POST "$BASE_URL/api/transactions/bulk" \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '[{"amount":60,"category":"bulk-demo","date":"2025-09-10"},
        {"amount":-1,"category":"bulk-demo","date":"2025-09-10"}]'
@@ -165,7 +217,7 @@ curl -i -X POST http://localhost:8083/api/transactions/bulk \
 ### Получить список транзакций
 
 ```bash
-curl -i http://localhost:8083/api/transactions
+curl -i "$BASE_URL/api/transactions" -H "Authorization: Bearer $TOKEN"
 ```
 
 `200 OK`, тело — массив `TransactionResponse` (пустой список выглядит как `[]`).
@@ -173,7 +225,8 @@ curl -i http://localhost:8083/api/transactions
 ### Создать (или обновить) бюджет
 
 ```bash
-curl -X POST http://localhost:8083/api/budgets \
+curl -X POST "$BASE_URL/api/budgets" \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"category":"еда","limit":5000}'
 ```
@@ -187,7 +240,7 @@ curl -X POST http://localhost:8083/api/budgets \
 ### Получить список бюджетов
 
 ```bash
-curl -i http://localhost:8083/api/budgets
+curl -i "$BASE_URL/api/budgets" -H "Authorization: Bearer $TOKEN"
 ```
 
 `200 OK`, тело — массив `BudgetResponse` (пустой список выглядит как `[]`).
@@ -202,7 +255,7 @@ curl -i http://localhost:8083/api/budgets
 Некорректные даты или `from > to` дают `400` с описанием ошибки в JSON-поле `error`.
 
 ```bash
-curl -i "http://localhost:8083/api/reports/summary?from=2026-10-01&to=2026-10-31"
+curl -i "$BASE_URL/api/reports/summary?from=2026-10-01&to=2026-10-31" -H "Authorization: Bearer $TOKEN"
 ```
 
 Пример ответа `200 OK`.
@@ -232,7 +285,8 @@ docker compose exec db psql -U postgres -d cashapp -c 'SELECT * FROM expenses OR
 сервис ответит `409 Conflict`:
 
 ```bash
-curl -i -X POST http://localhost:8083/api/transactions \
+curl -i -X POST "$BASE_URL/api/transactions" \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"amount":1000000,"category":"еда","date":"2025-09-10"}'
 ```
@@ -244,7 +298,8 @@ curl -i -X POST http://localhost:8083/api/transactions \
 ### Пример ошибки: невалидные данные
 
 ```bash
-curl -i -X POST http://localhost:8083/api/transactions \
+curl -i -X POST "$BASE_URL/api/transactions" \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"amount":0,"category":"еда"}'
 ```
@@ -257,11 +312,11 @@ curl -i -X POST http://localhost:8083/api/transactions \
 
 ## Тесты
 
-Из `my_app` запускаются тесты обоих Go-модулей.
+Из `my_app` запускаются тесты трёх Go-модулей.
 
 ```bash
 make test
-go test -race ./gateway/... ./ledger/...
+go test -race ./gateway/... ./ledger/... ./auth/...
 ```
 
 HTTP-тесты в `internal/api/handlers_test.go` используют `httptest`.
@@ -277,10 +332,10 @@ go test ./gateway/... -cover -coverprofile=cover.out
 go tool cover -html=cover.out -o cover.html   # открыть cover.html в браузере
 ```
 
-Общий отчёт по обоим модулям можно получить из `my_app`
+Общий отчёт по всем модулям можно получить из `my_app`
 (там `go.work`, поэтому `./...` из этой папки не работает — пути указываются явно):
 
 ```bash
-go test ./ledger/... ./gateway/... -coverprofile=cover.out
+go test ./ledger/... ./gateway/... ./auth/... -coverprofile=cover.out
 go tool cover -html=cover.out -o cover.html
 ```

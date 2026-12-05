@@ -7,10 +7,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -36,14 +38,27 @@ func newTestService(t *testing.T) ledgerv1.LedgerServiceClient {
 	return ledgerv1.NewLedgerServiceClient(conn)
 }
 
-func newTestMux(svc ledgerv1.LedgerServiceClient) *http.ServeMux {
+var testJWTKey = []byte("cashapp-gateway-test-signing-key-only")
+
+func newTestMux(svc ledgerv1.LedgerServiceClient) http.Handler {
 	return newTestMuxForOwner(svc, testOwnerID)
 }
 
-func newTestMuxForOwner(svc ledgerv1.LedgerServiceClient, ownerID int64) *http.ServeMux {
+func newTestMuxForOwner(svc ledgerv1.LedgerServiceClient, ownerID int64) http.Handler {
 	mux := http.NewServeMux()
-	RegisterRoutes(mux, NewHandler(svc, ownerID))
-	return mux
+	RegisterRoutes(mux, NewHandler(svc), testJWTKey)
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{
+		Issuer:    "cashapp-auth",
+		Subject:   strconv.FormatInt(ownerID, 10),
+		ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+	}).SignedString(testJWTKey)
+	if err != nil {
+		panic(err)
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set("Authorization", "Bearer "+token)
+		mux.ServeHTTP(w, r)
+	})
 }
 
 func do(t *testing.T, h http.Handler, method, path, body string) *httptest.ResponseRecorder {
@@ -343,7 +358,7 @@ func TestOwnersAreIsolated(t *testing.T) {
 	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
 
 	for _, owner := range []struct {
-		mux    *http.ServeMux
+		mux    http.Handler
 		limit  float64
 		amount float64
 	}{
@@ -376,7 +391,7 @@ func TestOwnersAreIsolated(t *testing.T) {
 		fmt.Sprintf(`{"amount":10,"category":%q,"date":"2026-01-15"}`, category))
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 	for _, owner := range []struct {
-		mux    *http.ServeMux
+		mux    http.Handler
 		amount float64
 	}{
 		{first, 70},
@@ -392,7 +407,7 @@ func TestOwnersAreIsolated(t *testing.T) {
 	rec = do(t, first, http.MethodPost, "/api/budgets", fmt.Sprintf(`{"category":%q,"limit":150}`, category))
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 	for _, owner := range []struct {
-		mux   *http.ServeMux
+		mux   http.Handler
 		limit float64
 	}{
 		{first, 150},

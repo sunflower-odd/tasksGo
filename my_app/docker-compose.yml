@@ -20,8 +20,18 @@ services:
   ledger:
     build: ./ledger
     environment:
-      DATABASE_URL: "${LEDGER_DATABASE_URL:-postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-cashapp}?sslmode=disable}"
+      DATABASE_URL: &database-url "${COMPOSE_DATABASE_URL:-postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-cashapp}?sslmode=disable}"
       LEDGER_PORT: ${LEDGER_PORT:-50051}
+    depends_on:
+      db:
+        condition: service_healthy
+
+  auth:
+    build: ./auth
+    environment:
+      DATABASE_URL: *database-url
+      AUTH_PORT: ${AUTH_PORT:-50052}
+      JWT_SECRET: ${JWT_SECRET:-}
     depends_on:
       db:
         condition: service_healthy
@@ -32,10 +42,11 @@ services:
       - "${GATEWAY_HOST_PORT:-8080}:8080"
     environment:
       LEDGER_ADDR: "${LEDGER_ADDR:-ledger:${LEDGER_PORT:-50051}}"
-      OWNER_ID: ${OWNER_ID:-1}
+      AUTH_ADDR: "${AUTH_ADDR:-auth:${AUTH_PORT:-50052}}"
+      JWT_SECRET: ${JWT_SECRET:-}
     depends_on:
-      db:
-        condition: service_healthy
+      auth:
+        condition: service_started
       ledger:
         condition: service_started
     healthcheck:

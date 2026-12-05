@@ -55,12 +55,11 @@ func writeRPCError(w http.ResponseWriter, r *http.Request, err error) bool {
 }
 
 type Handler struct {
-	ledger  ledgerv1.LedgerServiceClient
-	ownerID int64
+	ledger ledgerv1.LedgerServiceClient
 }
 
-func NewHandler(client ledgerv1.LedgerServiceClient, ownerID int64) *Handler {
-	return &Handler{ledger: client, ownerID: ownerID}
+func NewHandler(client ledgerv1.LedgerServiceClient) *Handler {
+	return &Handler{ledger: client}
 }
 
 func (h *Handler) createTransaction(w http.ResponseWriter, r *http.Request) {
@@ -71,7 +70,7 @@ func (h *Handler) createTransaction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	created, err := h.ledger.AddTransaction(r.Context(), &ledgerv1.CreateTransactionRequest{
-		OwnerId: h.ownerID, Transaction: req.toProto(),
+		OwnerId: requestOwnerID(r), Transaction: req.toProto(),
 	})
 	if writeRPCError(w, r, err) {
 		return
@@ -87,7 +86,7 @@ func (h *Handler) createBudget(w http.ResponseWriter, r *http.Request) {
 	}
 
 	budget := req.toProto()
-	budget.OwnerId = h.ownerID
+	budget.OwnerId = requestOwnerID(r)
 	created, err := h.ledger.SetBudget(r.Context(), budget)
 	if writeRPCError(w, r, err) {
 		return
@@ -96,7 +95,7 @@ func (h *Handler) createBudget(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) getTransactions(w http.ResponseWriter, r *http.Request) {
-	response, err := h.ledger.ListTransactions(r.Context(), &ledgerv1.OwnerRequest{OwnerId: h.ownerID})
+	response, err := h.ledger.ListTransactions(r.Context(), &ledgerv1.OwnerRequest{OwnerId: requestOwnerID(r)})
 	if writeRPCError(w, r, err) {
 		return
 	}
@@ -109,7 +108,7 @@ func (h *Handler) getTransactions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) getBudgets(w http.ResponseWriter, r *http.Request) {
-	response, err := h.ledger.ListBudgets(r.Context(), &ledgerv1.OwnerRequest{OwnerId: h.ownerID})
+	response, err := h.ledger.ListBudgets(r.Context(), &ledgerv1.OwnerRequest{OwnerId: requestOwnerID(r)})
 	if writeRPCError(w, r, err) {
 		return
 	}
@@ -130,7 +129,7 @@ func (h *Handler) getReportSummary(w http.ResponseWriter, r *http.Request) {
 	}
 
 	report, err := h.ledger.GetReportSummary(r.Context(), &ledgerv1.ReportSummaryRequest{
-		OwnerId: h.ownerID, From: from, To: to,
+		OwnerId: requestOwnerID(r), From: from, To: to,
 	})
 	if writeRPCError(w, r, err) {
 		return
@@ -164,7 +163,7 @@ func (h *Handler) createTransactionsBulk(w http.ResponseWriter, r *http.Request)
 	}
 
 	batch := &ledgerv1.ImportTransactionsRequest{
-		OwnerId:      h.ownerID,
+		OwnerId:      requestOwnerID(r),
 		Transactions: make([]*ledgerv1.TransactionInput, 0, len(req)),
 		Workers:      defaultWorkers,
 	}
