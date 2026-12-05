@@ -25,7 +25,7 @@ compose-down:
 	docker compose down
 
 logs:
-	docker compose logs -f gateway ledger auth db
+	docker compose logs -f gateway ledger auth db redis
 
 proto:
 	protoc -I ./proto --go_out=./ledger --go_opt=paths=source_relative \

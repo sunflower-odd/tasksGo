@@ -4,9 +4,10 @@ HTTP API для учёта транзакций и бюджетов. Gateway п�
 в gRPC-вызовы Ledger. Ledger хранит данные в PostgreSQL и кеширует в Redis
 списки бюджетов и отчёты по периодам при доступности Redis.
 
-## Запуск через Docker Compose
+## Запуск через Docker Compose (на примере MacOS)
 
-Команды выполняются из каталога `my_app`. Для применения миграций используется
+Для запуска требуется работающий Docker Desktop. Команды выполняются
+из каталога `my_app`. Для применения миграций используется
 [Goose](../ledger/README.md#2-применить-миграции-goose).
 
 ```bash
@@ -21,11 +22,13 @@ openssl rand -hex 32
 docker compose up -d --wait db
 make migrate-up
 make compose-up
-curl -fsS http://localhost:8080/ping
+curl -fsS http://127.0.0.1:8080/ping
 ```
 
-Compose запускает PostgreSQL, Auth, Ledger и Gateway. PostgreSQL и Gateway имеют
-healthcheck. Для проверки из контейнера используется команда
+Compose запускает PostgreSQL, Redis, Auth, Ledger и Gateway. Ledger использует
+`redis:6379` и читает из PostgreSQL при недоступности кэша. Порты Gateway и
+PostgreSQL опубликованы только на `127.0.0.1`, остальные сервисы доступны внутри Compose.
+Для проверки Gateway из контейнера используется команда
 `docker compose exec gateway wget -qO- http://127.0.0.1:8080/ping`.
 В журнале Gateway появляется `Connected to Ledger at ledger:50051`.
 Для просмотра журналов используется `make logs`, для остановки — `make compose-down`.
@@ -37,7 +40,7 @@ healthcheck. Для проверки из контейнера использу�
 | `AUTH_PORT` | Порт Auth внутри контейнера | `50052`, наружу не публикуется |
 | `JWT_SECRET` | Общий секрет подписи и проверки JWT, минимум 32 байта | Требуется задать в `.env` |
 | `LEDGER_PORT` | Порт Ledger внутри контейнера | `50051`, наружу не публикуется |
-| `GATEWAY_HOST_PORT` | Опубликованный HTTP-порт Gateway | `8080` |
+| `GATEWAY_HOST_PORT` | HTTP-порт Gateway на `127.0.0.1` | `8080` |
 | `PORT` | Порт HTTP-сервера при локальном запуске Gateway | `8083`, внутри контейнера задан `8080` |
 | `POSTGRES_HOST_PORT` | Опубликованный порт PostgreSQL | `5432` |
 | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | Настройки PostgreSQL в Compose | `postgres`, `postgres`, `cashapp` |
@@ -53,6 +56,20 @@ Gateway передаёт в Ledger идентификатор пользоват
 Данные, созданные до Auth, остаются в PostgreSQL под прежними идентификаторами.
 Миграция `00003_create_auth_users.sql` выделяет новым пользователям идентификаторы
 выше уже использованных, чтобы существующие записи не стали доступны новым аккаунтам.
+
+## Публичный доступ к API по HTTPS (тут - описание для Mac OS)
+
+После запуска Compose публичный HTTPS-адрес связывается с Gateway через туннель
+на том же ПК. Адрес назначения — `http://127.0.0.1:8080`. Если в `.env` указан
+другой `GATEWAY_HOST_PORT`, используется этот порт.
+
+Публичный URL туннеля используется как базовый адрес API. Запрос к `/ping`
+по этому адресу возвращает `pong`.
+
+```bash
+BASE_URL=https://cashapp.example.com
+curl -fsS "$BASE_URL/ping"
+```
 
 ## Локальный запуск без Compose
 
