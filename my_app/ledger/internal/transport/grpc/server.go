@@ -3,6 +3,7 @@ package ledgergrpc
 import (
 	"context"
 	"errors"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -26,6 +27,9 @@ func (s *Server) AddTransaction(ctx context.Context, req *ledgerv1.CreateTransac
 	tx := transactionFromProto(req)
 	if err := tx.Validate(); err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	if _, err := time.Parse(time.DateOnly, tx.Date); err != nil {
+		return nil, status.Error(codes.InvalidArgument, "transaction date must be a valid date in YYYY-MM-DD format")
 	}
 	created, err := s.service.AddTransaction(ctx, tx)
 	if err != nil {

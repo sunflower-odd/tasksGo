@@ -170,6 +170,13 @@ func TestTransactionsFlow(t *testing.T) {
 		assert.Equal(t, 1, countByCategory(t, svc, category))
 	})
 
+	t.Run("invalid_date", func(t *testing.T) {
+		rec := do(t, mux, http.MethodPost, "/api/transactions",
+			fmt.Sprintf(`{"amount":100,"category":%q,"date":"2026-02-30"}`, category))
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.JSONEq(t, `{"error":"transaction date must be a valid date in YYYY-MM-DD format"}`, rec.Body.String())
+	})
+
 	t.Run("bad_json", func(t *testing.T) {
 		rec := do(t, mux, http.MethodPost, "/api/transactions", `{"amount":`)
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
