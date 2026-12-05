@@ -197,22 +197,43 @@ func TestReportSummary(t *testing.T) {
 	category := testCategory()
 	mux := newTestMux(svc)
 
-	// уникальная дата, чтобы не попасть на закешированный ранее отчёт
-	day := fmt.Sprintf("%04d-01-01", 2100+time.Now().UnixNano()%800)
+	const day = "2026-10-30"
+	periods := []struct{ from, to string }{
+		{day, day},
+		{"2026-10-01", "2026-10-31"},
+	}
+	checkReports := func(want float64) {
+		t.Helper()
+		for _, period := range periods {
+			path := "/api/reports/summary?from=" + period.from + "&to=" + period.to
+			rec := do(t, mux, http.MethodGet, path, "")
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			assert.Equal(t, jsonCT, rec.Header().Get("Content-Type"))
+			var report ReportSummaryResponse
+			require.NoError(t, json.NewDecoder(rec.Body).Decode(&report))
+			assert.Equal(t, period.from, report.StartDate)
+			assert.Equal(t, period.to, report.EndDate)
+			assert.Equal(t, want, report.Totals[category])
+		}
+	}
 
 	rec := do(t, mux, http.MethodPost, "/api/transactions",
 		fmt.Sprintf(`{"amount":700,"category":%q,"date":%q}`, category, day))
 	require.Equal(t, http.StatusCreated, rec.Code)
 
-	rec = do(t, mux, http.MethodGet, "/api/reports/summary?from="+day+"&to="+day, "")
-	assert.Equal(t, http.StatusOK, rec.Code)
-	assert.Equal(t, jsonCT, rec.Header().Get("Content-Type"))
+	checkReports(700)
 
-	var report ReportSummaryResponse
-	require.NoError(t, json.NewDecoder(rec.Body).Decode(&report))
-	assert.Equal(t, day, report.StartDate)
-	assert.Equal(t, day, report.EndDate)
-	assert.Contains(t, report.Totals, category)
+	rec = do(t, mux, http.MethodPost, "/api/transactions",
+		fmt.Sprintf(`{"amount":50,"category":%q,"date":%q}`, category, day))
+	require.Equal(t, http.StatusCreated, rec.Code)
+
+	checkReports(750)
+
+	rec = do(t, mux, http.MethodPost, "/api/transactions/bulk",
+		fmt.Sprintf(`[{"amount":25,"category":%q,"date":%q},{"amount":-1,"category":%q,"date":%q}]`, category, day, category, day))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.JSONEq(t, `{"accepted":1,"rejected":1,"errors":[{"index":1,"error":"amount must be greater than 0!"}]}`, rec.Body.String())
+	checkReports(775)
 }
 
 func TestReportSummaryBadRequest(t *testing.T) {
@@ -349,5 +370,38 @@ func TestOwnersAreIsolated(t *testing.T) {
 		require.Len(t, transactions, 1)
 		assert.Equal(t, category, transactions[0].Category)
 		assert.Equal(t, owner.amount, transactions[0].Amount)
+	}
+
+	rec = do(t, first, http.MethodPost, "/api/transactions",
+		fmt.Sprintf(`{"amount":10,"category":%q,"date":"2026-01-15"}`, category))
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	for _, owner := range []struct {
+		mux    *http.ServeMux
+		amount float64
+	}{
+		{first, 70},
+		{second, 75},
+	} {
+		rec = do(t, owner.mux, http.MethodGet, "/api/reports/summary?from=2026-01-01&to=2026-01-31", "")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var report ReportSummaryResponse
+		require.NoError(t, json.NewDecoder(rec.Body).Decode(&report))
+		assert.Equal(t, map[string]float64{category: owner.amount}, report.Totals)
+	}
+
+	rec = do(t, first, http.MethodPost, "/api/budgets", fmt.Sprintf(`{"category":%q,"limit":150}`, category))
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	for _, owner := range []struct {
+		mux   *http.ServeMux
+		limit float64
+	}{
+		{first, 150},
+		{second, 80},
+	} {
+		rec = do(t, owner.mux, http.MethodGet, "/api/budgets", "")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var budgets []BudgetResponse
+		require.NoError(t, json.NewDecoder(rec.Body).Decode(&budgets))
+		assert.Equal(t, []BudgetResponse{{Category: category, Limit: owner.limit}}, budgets)
 	}
 }

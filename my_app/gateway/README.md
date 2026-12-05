@@ -1,8 +1,8 @@
 # gateway
 
 HTTP API для учёта транзакций и бюджетов. Gateway преобразует HTTP-запросы
-в gRPC-вызовы Ledger. Ledger хранит данные в PostgreSQL и кеширует отчёты
-в Redis, если кеш доступен.
+в gRPC-вызовы Ledger. Ledger хранит данные в PostgreSQL и кеширует в Redis
+списки бюджетов и отчёты по периодам при доступности Redis.
 
 ## Запуск через Docker Compose
 
@@ -20,8 +20,7 @@ curl -fsS http://localhost:8080/api/transactions
 ```
 
 Compose запускает PostgreSQL, Ledger и Gateway. PostgreSQL и Gateway имеют
-healthcheck. Без Redis Ledger формирует отчёты без кеширования. Для проверки
-из контейнера используется команда
+healthcheck. Для проверки из контейнера используется команда
 `docker compose exec gateway wget -qO- http://127.0.0.1:8080/ping`.
 В журнале Gateway появляется `Connected to Ledger at ledger:50051`.
 Для просмотра журналов используется `make logs`, для остановки — `make compose-down`.
@@ -91,7 +90,7 @@ make build
 | GET   | `/api/transactions`    | список всех транзакций                      |
 | POST  | `/api/budgets`         | создать (или обновить) бюджет по категории  |
 | GET   | `/api/budgets`         | список всех бюджетов                        |
-| GET   | `/api/reports/summary` | суммы трат по категориям за период `?from=&to=` (кеш в Redis) |
+| GET   | `/api/reports/summary` | суммы трат по категориям за период `?from=&to=` |
 
 Все ответы `/api/...` отдаются с заголовком
 `Content-Type: application/json; charset=utf-8`.
@@ -193,40 +192,29 @@ curl -i http://localhost:8083/api/budgets
 
 `200 OK`, тело — массив `BudgetResponse` (пустой список выглядит как `[]`).
 
-### Отчёт по категориям и эффект кеша
+### Отчёт по категориям
 
 `GET /api/reports/summary` принимает обязательные `from` и `to` в формате
-`YYYY-MM-DD`. Обе границы периода включены. Суммы расходов по категориям
-вычисляются параллельно; результат находится в поле `totals`.
+`YYYY-MM-DD`. Обе границы периода включены. Ledger получает суммы расходов
+по категориям одним запросом в PostgreSQL и возвращает их в поле `totals`.
+При доступном Redis результат хранится 30 секунд отдельно для владельца и периода.
+Успешное добавление транзакции сбрасывает отчёты этого владельца.
 Некорректные даты или `from > to` дают `400` с описанием ошибки в JSON-поле `error`.
-
-При запуске Ledger с Redis для проверки кеша выполняются два запроса в пределах 30 секунд.
 
 ```bash
 curl -i "http://localhost:8083/api/reports/summary?from=2026-10-01&to=2026-10-31"
-curl -i "http://localhost:8083/api/reports/summary?from=2026-10-01&to=2026-10-31"
 ```
 
-Оба ответа — `200 OK` с одинаковым телом:
+Пример ответа `200 OK`.
 
 ```json
 {"from":"2026-10-01","to":"2026-10-31","totals":{"electronics":60000,"food":3000,"profit":50,"travel":4000}}
 ```
 
-В журнале Ledger видны обращения к кешу.
-
-```
-cache miss: report:summary:owner:1:2026-10-01:2026-10-31
-cache set: report:summary:owner:1:2026-10-01:2026-10-31 TTL 30s
-cache hit: report:summary:owner:1:2026-10-01:2026-10-31
-```
-
-Через 30 секунд ключ истекает, и следующий запрос снова будет `cache miss`.
-Посмотреть ключ и оставшееся время жизни:
-
-```bash
-docker exec -it cashcraft-redis redis-cli TTL report:summary:owner:1:2026-10-01:2026-10-31
-```
+Для демонстрации кеша используется [локальный Redis](../ledger/README.md#3-redis).
+После запуска Redis, Ledger и Gateway запрос к одному периоду выполняется дважды
+в пределах 30 секунд. В журнале Ledger первый запрос даёт `cache miss` и
+`cache set`, а повторный — `cache hit`.
 
 ### Проверка, что данные лежат в PostgreSQL
 

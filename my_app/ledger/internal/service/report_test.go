@@ -8,6 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/redis/go-redis/v9"
+	"github.com/stretchr/testify/require"
+
+	rediscache "ledger/internal/cache"
 	"ledger/internal/domain"
 )
 
@@ -22,29 +26,112 @@ func (r reportExpenses) TotalsByCategory(ctx context.Context, ownerID int64, fro
 	return r.totals(ctx, ownerID, from, to)
 }
 
-func TestReportQueriesTotalsOnce(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	calls := 0
-	repo := reportExpenses{
-		totals: func(received context.Context, ownerID int64, from, to string) (map[string]float64, error) {
-			calls++
-			if received != ctx || ownerID != reportTestOwnerID || from != "2026-10-01" || to != "2026-10-31" {
-				t.Error("unexpected query arguments")
-			}
-			return map[string]float64{"food": 125.5, "transport": 40}, nil
+type reportCacheStub struct {
+	domain.ReportCache
+	get func(context.Context, int64, string, string) (domain.Report, bool)
+	set func(context.Context, int64, domain.Report)
+}
+
+func (c reportCacheStub) Get(ctx context.Context, ownerID int64, from, to string) (domain.Report, bool) {
+	return c.get(ctx, ownerID, from, to)
+}
+
+func (c reportCacheStub) Set(ctx context.Context, ownerID int64, report domain.Report) {
+	c.set(ctx, ownerID, report)
+}
+
+func TestReportCacheHitSkipsRepository(t *testing.T) {
+	ctx := t.Context()
+	want := domain.Report{StartDate: "2026-10-01", EndDate: "2026-10-31", Totals: map[string]float64{"food": 60}}
+	reports := reportCacheStub{
+		get: func(received context.Context, ownerID int64, from, to string) (domain.Report, bool) {
+			require.True(t, received == ctx, "expected the request context")
+			require.Equal(t, reportTestOwnerID, ownerID)
+			require.Equal(t, want.StartDate, from)
+			require.Equal(t, want.EndDate, to)
+			return want, true
+		},
+		set: func(context.Context, int64, domain.Report) {
+			t.Error("cache hit should not write to Redis")
 		},
 	}
-	report, err := New(nil, repo, nil, nil).GetReportSummary(ctx, reportTestOwnerID, "2026-10-01", "2026-10-31")
-	if err != nil {
-		t.Fatal(err)
+	repo := reportExpenses{
+		totals: func(context.Context, int64, string, string) (map[string]float64, error) {
+			t.Error("cache hit should not query PostgreSQL")
+			return nil, nil
+		},
 	}
-	if calls != 1 {
-		t.Fatalf("expected one totals query, got %d", calls)
+
+	got, err := New(nil, repo, reports, nil).GetReportSummary(ctx, reportTestOwnerID, want.StartDate, want.EndDate)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+}
+
+func TestReportCacheMissLoadsAndStoresReport(t *testing.T) {
+	ctx := t.Context()
+	want := domain.Report{StartDate: "2026-10-01", EndDate: "2026-10-31", Totals: map[string]float64{"food": 75}}
+	reads := 0
+	writes := 0
+	reports := reportCacheStub{
+		get: func(context.Context, int64, string, string) (domain.Report, bool) {
+			return domain.Report{}, false
+		},
+		set: func(received context.Context, ownerID int64, report domain.Report) {
+			writes++
+			require.True(t, received == ctx, "expected the request context")
+			require.Equal(t, reportTestOwnerID, ownerID)
+			require.Equal(t, want, report)
+		},
 	}
-	if len(report.Totals) != 2 || report.Totals["food"] != 125.5 || report.Totals["transport"] != 40 {
-		t.Fatalf("unexpected totals: %v", report.Totals)
+	repo := reportExpenses{
+		totals: func(received context.Context, ownerID int64, from, to string) (map[string]float64, error) {
+			reads++
+			require.True(t, received == ctx, "expected the request context")
+			require.Equal(t, reportTestOwnerID, ownerID)
+			require.Equal(t, want.StartDate, from)
+			require.Equal(t, want.EndDate, to)
+			return want.Totals, nil
+		},
 	}
+
+	got, err := New(nil, repo, reports, nil).GetReportSummary(ctx, reportTestOwnerID, want.StartDate, want.EndDate)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+	require.Equal(t, 1, reads)
+	require.Equal(t, 1, writes)
+}
+
+func TestReportFallsBackWhenRedisIsUnavailable(t *testing.T) {
+	ctx := t.Context()
+	client := redis.NewClient(&redis.Options{Addr: "127.0.0.1:6379"})
+	require.NoError(t, client.Close())
+	want := domain.Report{StartDate: "2026-10-01", EndDate: "2026-10-31", Totals: map[string]float64{"food": 90}}
+	reads := 0
+	repo := reportExpenses{
+		totals: func(received context.Context, _ int64, _, _ string) (map[string]float64, error) {
+			reads++
+			require.True(t, received == ctx, "expected the request context")
+			return want.Totals, nil
+		},
+	}
+
+	svc := New(nil, repo, rediscache.NewReportCache(client), nil)
+	got, err := svc.GetReportSummary(ctx, reportTestOwnerID, want.StartDate, want.EndDate)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+	require.Equal(t, 1, reads)
+}
+
+func TestReportWithoutCacheUsesRepository(t *testing.T) {
+	want := domain.Report{StartDate: "2026-10-01", EndDate: "2026-10-31", Totals: map[string]float64{"food": 125.5}}
+	repo := reportExpenses{
+		totals: func(context.Context, int64, string, string) (map[string]float64, error) {
+			return want.Totals, nil
+		},
+	}
+	got, err := New(nil, repo, nil, nil).GetReportSummary(t.Context(), reportTestOwnerID, want.StartDate, want.EndDate)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
 }
 
 func TestReportReturnsCancellation(t *testing.T) {

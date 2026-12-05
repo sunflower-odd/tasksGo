@@ -20,6 +20,7 @@ type BudgetRepository interface {
 type BudgetCache interface {
 	GetBudgets(ctx context.Context, ownerID int64) ([]Budget, bool) // bool = нашли в кеше
 	SetBudgets(ctx context.Context, ownerID int64, r []Budget)
+	DeleteBudgets(ctx context.Context, ownerID int64)
 }
 
 func (b Budget) Validate() error {

@@ -14,6 +14,8 @@ import (
 	"ledger/internal/domain"
 )
 
+const redisTimeout = 200 * time.Millisecond
+
 func getEnv(key, def string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
@@ -31,17 +33,24 @@ func Connect() (*redis.Client, error) {
 	}
 
 	client := redis.NewClient(&redis.Options{
-		Addr:     addr,
-		Password: password,
-		DB:       dbNum,
+		Addr:                  addr,
+		Password:              password,
+		DB:                    dbNum,
+		ContextTimeoutEnabled: true,
+		DialTimeout:           redisTimeout,
+		ReadTimeout:           redisTimeout,
+		WriteTimeout:          redisTimeout,
+		PoolTimeout:           redisTimeout,
+		DialerRetries:         1,
+		MaxRetries:            -1,
 	})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), redisTimeout)
 	defer cancel()
 
 	if err := client.Ping(ctx).Err(); err != nil {
-		client.Close() // освобождаем клиент при неудачном подключении
-		return nil, fmt.Errorf("unable to connect to redis at %s: %w", addr, err)
+		fmt.Printf("Redis unavailable at startup (%s): %v\n", addr, err)
+		return client, nil
 	}
 
 	fmt.Println("Connected to Redis")
@@ -76,7 +85,9 @@ func (c *BudgetCache) GetBudgets(ctx context.Context, ownerID int64) ([]domain.B
 	}
 
 	cacheKey := fmt.Sprintf("budgets:owner:%d", ownerID)
-	data, err := c.client.Get(ctx, cacheKey).Bytes()
+	cacheCtx, cancel := context.WithTimeout(ctx, redisTimeout)
+	defer cancel()
+	data, err := c.client.Get(cacheCtx, cacheKey).Bytes()
 	if errors.Is(err, redis.Nil) {
 		fmt.Println("cache miss:", cacheKey)
 		return nil, false
@@ -103,9 +114,11 @@ func (c *ReportCache) Get(ctx context.Context, ownerID int64, from, to string) (
 		return domain.Report{}, false
 	}
 
-	cacheKey := fmt.Sprintf("report:summary:owner:%d:%s:%s", ownerID, from, to)
+	cacheKey := reportKeyPrefix(ownerID) + from + ":" + to
 
-	data, err := c.client.Get(ctx, cacheKey).Bytes()
+	cacheCtx, cancel := context.WithTimeout(ctx, redisTimeout)
+	defer cancel()
+	data, err := c.client.Get(cacheCtx, cacheKey).Bytes()
 	if errors.Is(err, redis.Nil) {
 		fmt.Println("cache miss:", cacheKey)
 		return domain.Report{}, false
@@ -132,17 +145,50 @@ func (c *ReportCache) Set(ctx context.Context, ownerID int64, report domain.Repo
 		return
 	}
 
-	cacheKey := fmt.Sprintf("report:summary:owner:%d:%s:%s", ownerID, report.StartDate, report.EndDate)
+	cacheKey := reportKeyPrefix(ownerID) + report.StartDate + ":" + report.EndDate
 	data, err := json.Marshal(report)
 	if err != nil {
 		fmt.Println("cache: could not serialize report:", err)
 		return
 	}
-	if err := c.client.Set(ctx, cacheKey, data, reportCacheTTL).Err(); err != nil {
+	cacheCtx, cancel := context.WithTimeout(ctx, redisTimeout)
+	defer cancel()
+	if err := c.client.Set(cacheCtx, cacheKey, data, reportCacheTTL).Err(); err != nil {
 		fmt.Println("cache: could not write to Redis:", err)
 		return
 	}
 	fmt.Println("cache set:", cacheKey, "TTL", reportCacheTTL)
+}
+
+func (c *ReportCache) DeleteReports(ctx context.Context, ownerID int64) {
+	if c == nil || c.client == nil {
+		return
+	}
+	cacheCtx, cancel := context.WithTimeout(ctx, redisTimeout)
+	defer cancel()
+	pattern := reportKeyPrefix(ownerID) + "*"
+	var cursor uint64
+	for {
+		keys, next, err := c.client.Scan(cacheCtx, cursor, pattern, 100).Result()
+		if err != nil {
+			fmt.Printf("cache: could not find reports for owner %d: %v\n", ownerID, err)
+			return
+		}
+		if len(keys) > 0 {
+			if err := c.client.Del(cacheCtx, keys...).Err(); err != nil {
+				fmt.Printf("cache: could not delete reports for owner %d: %v\n", ownerID, err)
+				return
+			}
+		}
+		if next == 0 {
+			return
+		}
+		cursor = next
+	}
+}
+
+func reportKeyPrefix(ownerID int64) string {
+	return fmt.Sprintf("report:summary:owner:%d:", ownerID)
 }
 
 func (c *BudgetCache) SetBudgets(ctx context.Context, ownerID int64, budgets []domain.Budget) {
@@ -158,9 +204,25 @@ func (c *BudgetCache) SetBudgets(ctx context.Context, ownerID int64, budgets []d
 	}
 
 	cacheKey := fmt.Sprintf("budgets:owner:%d", ownerID)
-	if err := c.client.Set(ctx, cacheKey, data, budgetCacheTTL).Err(); err != nil {
+	cacheCtx, cancel := context.WithTimeout(ctx, redisTimeout)
+	defer cancel()
+	if err := c.client.Set(cacheCtx, cacheKey, data, budgetCacheTTL).Err(); err != nil {
 		fmt.Println("cache: could not write to Redis:", err)
 		return
 	}
 	fmt.Println("cache set:", cacheKey, "TTL", budgetCacheTTL)
+}
+
+func (c *BudgetCache) DeleteBudgets(ctx context.Context, ownerID int64) {
+	if c == nil || c.client == nil {
+		fmt.Println("cache: Redis is not initialized, skip cache delete")
+		return
+	}
+	cacheKey := fmt.Sprintf("budgets:owner:%d", ownerID)
+
+	cacheCtx, cancel := context.WithTimeout(ctx, redisTimeout)
+	defer cancel()
+	if err := c.client.Del(cacheCtx, cacheKey).Err(); err != nil {
+		fmt.Printf("cache: could not delete %s from Redis: %v\n", cacheKey, err)
+	}
 }

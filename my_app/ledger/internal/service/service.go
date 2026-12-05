@@ -30,12 +30,17 @@ type FinanceService interface {
 type financeService struct {
 	budgets      domain.BudgetRepository
 	expenses     domain.ExpenseRepository
-	cache        domain.ReportCache
+	cacheReports domain.ReportCache
 	cacheBudgets domain.BudgetCache
+	reportLocks  [64]sync.RWMutex
 }
 
 func New(budgets domain.BudgetRepository, expenses domain.ExpenseRepository, reportCache domain.ReportCache, budgetsCache domain.BudgetCache) FinanceService {
-	return &financeService{budgets: budgets, expenses: expenses, cache: reportCache, cacheBudgets: budgetsCache}
+	return &financeService{budgets: budgets, expenses: expenses, cacheReports: reportCache, cacheBudgets: budgetsCache}
+}
+
+func (s *financeService) reportCacheLock(ownerID int64) *sync.RWMutex {
+	return &s.reportLocks[uint64(ownerID)%uint64(len(s.reportLocks))]
 }
 
 func (s *financeService) GetReportSummary(ctx context.Context, ownerID int64, from string, to string) (domain.Report, error) {
@@ -56,15 +61,20 @@ func (s *financeService) GetReportSummary(ctx context.Context, ownerID int64, fr
 	if err := ctx.Err(); err != nil {
 		return domain.Report{}, err
 	}
-	if s.cache != nil {
-		if report, found := s.cache.Get(ctx, ownerID, from, to); found {
+	if s.cacheReports != nil {
+		lock := s.reportCacheLock(ownerID)
+		lock.RLock()
+		defer lock.RUnlock()
+		if report, found := s.cacheReports.Get(ctx, ownerID, from, to); found {
 			if err := ctx.Err(); err != nil {
 				return domain.Report{}, err
 			}
 			return report, nil
 		}
+		if err := ctx.Err(); err != nil {
+			return domain.Report{}, err
+		}
 	}
-
 	// Один heartbeat на весь расчёт; каналы сигнализируют об окончании расчёта и выходе фоновой горутины.
 	calculationDone := make(chan struct{})
 	heartbeatDone := make(chan struct{})
@@ -105,23 +115,26 @@ func (s *financeService) GetReportSummary(ctx context.Context, ownerID int64, fr
 		EndDate:   to,
 		Totals:    totals,
 	}
-
-	if s.cache != nil {
-		s.cache.Set(ctx, ownerID, report)
+	if s.cacheReports != nil {
+		s.cacheReports.Set(ctx, ownerID, report)
 	}
 	if err := ctx.Err(); err != nil {
 		return domain.Report{}, err
 	}
-
 	return report, nil
-
 }
 
 func (s *financeService) SetBudget(ctx context.Context, ownerID int64, b domain.Budget) error {
 	if err := b.Validate(); err != nil {
 		return err
 	}
-	return s.budgets.Upsert(ctx, ownerID, b)
+	if err := s.budgets.Upsert(ctx, ownerID, b); err != nil {
+		return err
+	}
+	if s.cacheBudgets != nil {
+		s.cacheBudgets.DeleteBudgets(context.WithoutCancel(ctx), ownerID)
+	}
+	return nil
 }
 
 func (s *financeService) ListBudgets(ctx context.Context, ownerID int64) ([]domain.Budget, error) {
@@ -270,6 +283,12 @@ func (s *financeService) AddTransaction(ctx context.Context, ownerID int64, tx d
 	id, err := s.expenses.Add(ctx, ownerID, tx)
 	if err != nil {
 		return domain.Transaction{}, err
+	}
+	if s.cacheReports != nil {
+		lock := s.reportCacheLock(ownerID)
+		lock.Lock()
+		s.cacheReports.DeleteReports(context.WithoutCancel(ctx), ownerID)
+		lock.Unlock()
 	}
 	tx.ID = id
 	return tx, nil

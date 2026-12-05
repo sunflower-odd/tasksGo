@@ -15,6 +15,7 @@ type Report struct {
 var ErrInvalidPeriod = errors.New("invalid report period")
 
 type ReportCache interface {
-	Get(ctx context.Context, ownerID int64, from, to string) (Report, bool) // bool = нашли в кеше
-	Set(ctx context.Context, ownerID int64, r Report)
+	Get(ctx context.Context, ownerID int64, from, to string) (Report, bool)
+	Set(ctx context.Context, ownerID int64, report Report)
+	DeleteReports(ctx context.Context, ownerID int64)
 }
