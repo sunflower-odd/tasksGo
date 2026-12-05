@@ -26,6 +26,15 @@ func (r reportExpenses) TotalsByCategory(ctx context.Context, ownerID int64, fro
 	return r.totals(ctx, ownerID, from, to)
 }
 
+type reportBudgets struct {
+	domain.BudgetRepository
+	budgets []domain.Budget
+}
+
+func (r reportBudgets) List(context.Context, int64) ([]domain.Budget, error) {
+	return r.budgets, nil
+}
+
 type reportCacheStub struct {
 	domain.ReportCache
 	get func(context.Context, int64, string, string) (domain.Report, bool)
@@ -69,7 +78,14 @@ func TestReportCacheHitSkipsRepository(t *testing.T) {
 
 func TestReportCacheMissLoadsAndStoresReport(t *testing.T) {
 	ctx := t.Context()
-	want := domain.Report{StartDate: "2026-10-01", EndDate: "2026-10-31", Totals: map[string]float64{"food": 75}}
+	limit, percent := 120.0, 62.5
+	want := domain.Report{
+		StartDate: "2026-10-01", EndDate: "2026-10-31",
+		Totals: map[string]float64{"food": 75, "travel": 25}, TotalExpenses: 100,
+		Categories: map[string]domain.CategoryBudget{
+			"food": {BudgetLimit: &limit, BudgetUsedPercent: &percent}, "travel": {},
+		},
+	}
 	reads := 0
 	writes := 0
 	reports := reportCacheStub{
@@ -94,7 +110,8 @@ func TestReportCacheMissLoadsAndStoresReport(t *testing.T) {
 		},
 	}
 
-	got, err := New(nil, repo, reports, nil).GetReportSummary(ctx, reportTestOwnerID, want.StartDate, want.EndDate)
+	budgets := reportBudgets{budgets: []domain.Budget{{Category: "food", Limit: limit}}}
+	got, err := New(budgets, repo, reports, nil).GetReportSummary(ctx, reportTestOwnerID, want.StartDate, want.EndDate)
 	require.NoError(t, err)
 	require.Equal(t, want, got)
 	require.Equal(t, 1, reads)
@@ -105,7 +122,10 @@ func TestReportFallsBackWhenRedisIsUnavailable(t *testing.T) {
 	ctx := t.Context()
 	client := redis.NewClient(&redis.Options{Addr: "127.0.0.1:6379"})
 	require.NoError(t, client.Close())
-	want := domain.Report{StartDate: "2026-10-01", EndDate: "2026-10-31", Totals: map[string]float64{"food": 90}}
+	want := domain.Report{
+		StartDate: "2026-10-01", EndDate: "2026-10-31", Totals: map[string]float64{"food": 90},
+		TotalExpenses: 90, Categories: map[string]domain.CategoryBudget{"food": {}},
+	}
 	reads := 0
 	repo := reportExpenses{
 		totals: func(received context.Context, _ int64, _, _ string) (map[string]float64, error) {
@@ -115,7 +135,7 @@ func TestReportFallsBackWhenRedisIsUnavailable(t *testing.T) {
 		},
 	}
 
-	svc := New(nil, repo, rediscache.NewReportCache(client), nil)
+	svc := New(reportBudgets{}, repo, rediscache.NewReportCache(client), nil)
 	got, err := svc.GetReportSummary(ctx, reportTestOwnerID, want.StartDate, want.EndDate)
 	require.NoError(t, err)
 	require.Equal(t, want, got)
@@ -123,13 +143,16 @@ func TestReportFallsBackWhenRedisIsUnavailable(t *testing.T) {
 }
 
 func TestReportWithoutCacheUsesRepository(t *testing.T) {
-	want := domain.Report{StartDate: "2026-10-01", EndDate: "2026-10-31", Totals: map[string]float64{"food": 125.5}}
+	want := domain.Report{
+		StartDate: "2026-10-01", EndDate: "2026-10-31", Totals: map[string]float64{"food": 125.5},
+		TotalExpenses: 125.5, Categories: map[string]domain.CategoryBudget{"food": {}},
+	}
 	repo := reportExpenses{
 		totals: func(context.Context, int64, string, string) (map[string]float64, error) {
 			return want.Totals, nil
 		},
 	}
-	got, err := New(nil, repo, nil, nil).GetReportSummary(t.Context(), reportTestOwnerID, want.StartDate, want.EndDate)
+	got, err := New(reportBudgets{}, repo, nil, nil).GetReportSummary(t.Context(), reportTestOwnerID, want.StartDate, want.EndDate)
 	require.NoError(t, err)
 	require.Equal(t, want, got)
 }
@@ -168,10 +191,11 @@ func TestReportWithoutCategories(t *testing.T) {
 			return map[string]float64{}, nil
 		},
 	}
-	report, err := New(nil, repo, nil, nil).GetReportSummary(context.Background(), reportTestOwnerID, "2026-10-01", "2026-10-31")
-	if err != nil || report.Totals == nil || len(report.Totals) != 0 {
-		t.Fatalf("expected empty totals, got %+v, %v", report, err)
-	}
+	report, err := New(reportBudgets{}, repo, nil, nil).GetReportSummary(t.Context(), reportTestOwnerID, "2026-10-01", "2026-10-31")
+	require.NoError(t, err)
+	require.Equal(t, map[string]float64{}, report.Totals)
+	require.Equal(t, map[string]domain.CategoryBudget{}, report.Categories)
+	require.Zero(t, report.TotalExpenses)
 }
 
 func TestReportHeartbeatStops(t *testing.T) {
@@ -203,7 +227,7 @@ func TestReportHeartbeatStops(t *testing.T) {
 			}
 			finished := make(chan error, 1)
 			go func() {
-				_, err := New(nil, repo, nil, nil).GetReportSummary(ctx, reportTestOwnerID, "2026-10-01", "2026-10-31")
+				_, err := New(reportBudgets{}, repo, nil, nil).GetReportSummary(ctx, reportTestOwnerID, "2026-10-01", "2026-10-31")
 				finished <- err
 			}()
 			select {

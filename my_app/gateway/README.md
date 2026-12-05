@@ -111,12 +111,12 @@ make build
 | POST  | `/api/transactions`    | создать транзакцию                          |
 | POST  | `/api/transactions/bulk` | импортировать пакет транзакций           |
 | GET   | `/api/transactions`    | список всех транзакций                      |
+| GET   | `/api/transactions/export.csv` | выгрузить транзакции в CSV           |
 | POST  | `/api/budgets`         | создать (или обновить) бюджет по категории  |
 | GET   | `/api/budgets`         | список всех бюджетов                        |
-| GET   | `/api/reports/summary` | суммы трат по категориям за период `?from=&to=` |
+| GET   | `/api/reports/summary` | расходы и использование бюджета за период `?from=&to=` |
 
-Все ответы `/api/...` отдаются с заголовком
-`Content-Type: application/json; charset=utf-8`.
+API возвращает JSON. Успешная выгрузка возвращает `text/csv; charset=utf-8`.
 Для операций с транзакциями, бюджетами и отчётами требуется `Authorization: Bearer <JWT>`.
 
 Ошибки возвращаются в формате `{"error": "описание ошибки"}` со статусом:
@@ -222,6 +222,14 @@ curl -i "$BASE_URL/api/transactions" -H "Authorization: Bearer $TOKEN"
 
 `200 OK`, тело — массив `TransactionResponse` (пустой список выглядит как `[]`).
 
+### Выгрузить транзакции в CSV
+
+Файл содержит транзакции текущего пользователя и колонки `date,category,amount,description`.
+
+```bash
+curl -fsS "$BASE_URL/api/transactions/export.csv" -H "Authorization: Bearer $TOKEN" -o transactions.csv
+```
+
 ### Создать (или обновить) бюджет
 
 ```bash
@@ -248,11 +256,10 @@ curl -i "$BASE_URL/api/budgets" -H "Authorization: Bearer $TOKEN"
 ### Отчёт по категориям
 
 `GET /api/reports/summary` принимает обязательные `from` и `to` в формате
-`YYYY-MM-DD`. Обе границы периода включены. Ledger получает суммы расходов
-по категориям одним запросом в PostgreSQL и возвращает их в поле `totals`.
-При доступном Redis результат хранится 30 секунд отдельно для владельца и периода.
-Успешное добавление транзакции сбрасывает отчёты этого владельца.
-Некорректные даты или `from > to` дают `400` с описанием ошибки в JSON-поле `error`.
+`YYYY-MM-DD`. Обе границы включены. `totals` содержит расходы по категориям,
+`total_expenses` — общий итог, `categories` — лимиты и проценты их использования.
+Процент сравнивает расходы за выбранный период с текущим лимитом категории.
+Для категории без бюджета оба значения в `categories` равны `null`.
 
 ```bash
 curl -i "$BASE_URL/api/reports/summary?from=2026-10-01&to=2026-10-31" -H "Authorization: Bearer $TOKEN"
@@ -261,13 +268,11 @@ curl -i "$BASE_URL/api/reports/summary?from=2026-10-01&to=2026-10-31" -H "Author
 Пример ответа `200 OK`.
 
 ```json
-{"from":"2026-10-01","to":"2026-10-31","totals":{"electronics":60000,"food":3000,"profit":50,"travel":4000}}
+{"from":"2026-10-01","to":"2026-10-31","totals":{"food":3000},"total_expenses":3000,"categories":{"food":{"budget_limit":5000,"budget_used_percent":60}}}
 ```
 
-Для демонстрации кеша используется [локальный Redis](../ledger/README.md#3-redis).
-После запуска Redis, Ledger и Gateway запрос к одному периоду выполняется дважды
-в пределах 30 секунд. В журнале Ledger первый запрос даёт `cache miss` и
-`cache set`, а повторный — `cache hit`.
+При доступном Redis отчёт хранится 30 секунд. Повторный запрос даёт `cache hit`
+в журнале Ledger. Добавление транзакции или изменение бюджета сбрасывает отчёты владельца.
 
 ### Проверка, что данные лежат в PostgreSQL
 

@@ -69,6 +69,13 @@ message ReportSummaryResponse {
   map<string, double> totals = 1;
   string from = 2;
   string to = 3;
+  double total_expenses = 4;
+  map<string, CategoryBudget> categories = 5;
+}
+
+message CategoryBudget {
+  optional double budget_limit = 1;
+  optional double budget_used_percent = 2;
 }
 
 message ImportTransactionsRequest {

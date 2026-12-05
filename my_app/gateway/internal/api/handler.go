@@ -138,8 +138,15 @@ func (h *Handler) getReportSummary(w http.ResponseWriter, r *http.Request) {
 	if totals == nil {
 		totals = map[string]float64{}
 	}
+	categories := make(map[string]CategoryBudget, len(report.GetCategories()))
+	for category, budget := range report.GetCategories() {
+		categories[category] = CategoryBudget{
+			BudgetLimit: budget.BudgetLimit, BudgetUsedPercent: budget.BudgetUsedPercent,
+		}
+	}
 	writeJSON(w, http.StatusOK, ReportSummaryResponse{
 		StartDate: report.GetFrom(), EndDate: report.GetTo(), Totals: totals,
+		TotalExpenses: report.GetTotalExpenses(), Categories: categories,
 	})
 }
 

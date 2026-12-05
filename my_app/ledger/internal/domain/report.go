@@ -5,11 +5,17 @@ import (
 	"errors"
 )
 
-// {"from":"2026-10-01","to":"2026-10-31","totals":{"food":3000}}
 type Report struct {
-	StartDate string             `json:"from"`
-	EndDate   string             `json:"to"`
-	Totals    map[string]float64 `json:"totals"`
+	StartDate     string                    `json:"from"`
+	EndDate       string                    `json:"to"`
+	Totals        map[string]float64        `json:"totals"`
+	TotalExpenses float64                   `json:"total_expenses"`
+	Categories    map[string]CategoryBudget `json:"categories"`
+}
+
+type CategoryBudget struct {
+	BudgetLimit       *float64 `json:"budget_limit"`
+	BudgetUsedPercent *float64 `json:"budget_used_percent"`
 }
 
 var ErrInvalidPeriod = errors.New("invalid report period")

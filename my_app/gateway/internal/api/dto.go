@@ -33,9 +33,16 @@ type BudgetResponse struct {
 }
 
 type ReportSummaryResponse struct {
-	StartDate string             `json:"from"`
-	EndDate   string             `json:"to"`
-	Totals    map[string]float64 `json:"totals"`
+	StartDate     string                    `json:"from"`
+	EndDate       string                    `json:"to"`
+	Totals        map[string]float64        `json:"totals"`
+	TotalExpenses float64                   `json:"total_expenses"`
+	Categories    map[string]CategoryBudget `json:"categories"`
+}
+
+type CategoryBudget struct {
+	BudgetLimit       *float64 `json:"budget_limit"`
+	BudgetUsedPercent *float64 `json:"budget_used_percent"`
 }
 
 type ImportSummaryResponse struct {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"sync"
 	"time"
 
@@ -41,6 +42,15 @@ func New(budgets domain.BudgetRepository, expenses domain.ExpenseRepository, rep
 
 func (s *financeService) reportCacheLock(ownerID int64) *sync.RWMutex {
 	return &s.reportLocks[uint64(ownerID)%uint64(len(s.reportLocks))]
+}
+
+func (s *financeService) invalidateReports(ctx context.Context, ownerID int64) {
+	if s.cacheReports != nil {
+		lock := s.reportCacheLock(ownerID)
+		lock.Lock()
+		defer lock.Unlock()
+		s.cacheReports.DeleteReports(context.WithoutCancel(ctx), ownerID)
+	}
 }
 
 func (s *financeService) GetReportSummary(ctx context.Context, ownerID int64, from string, to string) (domain.Report, error) {
@@ -99,10 +109,12 @@ func (s *financeService) GetReportSummary(ctx context.Context, ownerID int64, fr
 		}
 	}()
 
+	defer func() {
+		close(calculationDone)
+		<-heartbeatDone
+	}()
+
 	totals, err := s.expenses.TotalsByCategory(ctx, ownerID, from, to)
-	// Останавливаем heartbeat и ждём его выхода, прежде чем обрабатывать результаты или возвращать ошибку.
-	close(calculationDone)
-	<-heartbeatDone
 	if err := ctx.Err(); err != nil {
 		return domain.Report{}, err
 	}
@@ -110,11 +122,31 @@ func (s *financeService) GetReportSummary(ctx context.Context, ownerID int64, fr
 		return domain.Report{}, err
 	}
 
-	report := domain.Report{
-		StartDate: from,
-		EndDate:   to,
-		Totals:    totals,
+	budgets, err := s.budgets.List(ctx, ownerID)
+	if err != nil {
+		return domain.Report{}, err
 	}
+	limits := make(map[string]float64, len(budgets))
+	for _, budget := range budgets {
+		limits[budget.Category] = budget.Limit
+	}
+
+	report := domain.Report{
+		StartDate:  from,
+		EndDate:    to,
+		Totals:     totals,
+		Categories: make(map[string]domain.CategoryBudget, len(totals)),
+	}
+	for category, amount := range totals {
+		report.TotalExpenses += amount
+		details := domain.CategoryBudget{}
+		if limit, found := limits[category]; found {
+			percent := math.Round(amount/limit*10000) / 100
+			details = domain.CategoryBudget{BudgetLimit: &limit, BudgetUsedPercent: &percent}
+		}
+		report.Categories[category] = details
+	}
+	report.TotalExpenses = math.Round(report.TotalExpenses*100) / 100
 	if s.cacheReports != nil {
 		s.cacheReports.Set(ctx, ownerID, report)
 	}
@@ -134,6 +166,7 @@ func (s *financeService) SetBudget(ctx context.Context, ownerID int64, b domain.
 	if s.cacheBudgets != nil {
 		s.cacheBudgets.DeleteBudgets(context.WithoutCancel(ctx), ownerID)
 	}
+	s.invalidateReports(ctx, ownerID)
 	return nil
 }
 
@@ -284,12 +317,7 @@ func (s *financeService) AddTransaction(ctx context.Context, ownerID int64, tx d
 	if err != nil {
 		return domain.Transaction{}, err
 	}
-	if s.cacheReports != nil {
-		lock := s.reportCacheLock(ownerID)
-		lock.Lock()
-		s.cacheReports.DeleteReports(context.WithoutCancel(ctx), ownerID)
-		lock.Unlock()
-	}
+	s.invalidateReports(ctx, ownerID)
 	tx.ID = id
 	return tx, nil
 }

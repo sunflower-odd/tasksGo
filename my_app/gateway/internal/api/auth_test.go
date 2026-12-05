@@ -16,6 +16,7 @@ func TestApplicationRoutesRequireToken(t *testing.T) {
 	for _, route := range []struct{ method, path string }{
 		{http.MethodPost, "/api/transactions"},
 		{http.MethodGet, "/api/transactions"},
+		{http.MethodGet, "/api/transactions/export.csv"},
 		{http.MethodPost, "/api/budgets"},
 		{http.MethodGet, "/api/budgets"},
 		{http.MethodGet, "/api/reports/summary"},

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -351,19 +352,21 @@ func TestOwnersAreIsolated(t *testing.T) {
 	rec = do(t, first, http.MethodPost, "/api/transactions/bulk", bulk)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.JSONEq(t, `{"accepted":1,"rejected":0,"errors":[]}`, rec.Body.String())
-	transaction := fmt.Sprintf(`{"amount":75,"category":%q,"date":"2026-01-15"}`, category)
+	const description = "обед, \"кофе\"\nна вынос"
+	transaction := fmt.Sprintf(`{"amount":75,"category":%q,"date":"2026-01-15","description":%q}`, category, description)
 	rec = do(t, second, http.MethodPost, "/api/transactions", transaction)
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 	rec = do(t, first, http.MethodPost, "/api/transactions", transaction)
 	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
 
 	for _, owner := range []struct {
-		mux    http.Handler
-		limit  float64
-		amount float64
+		mux         http.Handler
+		limit       float64
+		amount      float64
+		description string
 	}{
-		{first, 100, 60},
-		{second, 80, 75},
+		{first, 100, 60, ""},
+		{second, 80, 75, description},
 	} {
 		for range 2 {
 			rec = do(t, owner.mux, http.MethodGet, "/api/budgets", "")
@@ -377,6 +380,7 @@ func TestOwnersAreIsolated(t *testing.T) {
 			var report ReportSummaryResponse
 			require.NoError(t, json.NewDecoder(rec.Body).Decode(&report))
 			assert.Equal(t, map[string]float64{category: owner.amount}, report.Totals)
+			assert.Equal(t, owner.amount, report.TotalExpenses)
 		}
 		rec = do(t, owner.mux, http.MethodGet, "/api/transactions", "")
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -385,6 +389,16 @@ func TestOwnersAreIsolated(t *testing.T) {
 		require.Len(t, transactions, 1)
 		assert.Equal(t, category, transactions[0].Category)
 		assert.Equal(t, owner.amount, transactions[0].Amount)
+
+		rec = do(t, owner.mux, http.MethodGet, "/api/transactions/export.csv", "")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Equal(t, "text/csv; charset=utf-8", rec.Header().Get("Content-Type"))
+		rows, err := csv.NewReader(rec.Body).ReadAll()
+		require.NoError(t, err)
+		assert.Equal(t, [][]string{
+			{"date", "category", "amount", "description"},
+			{"2026-01-15", category, fmt.Sprintf("%.2f", owner.amount), owner.description},
+		}, rows)
 	}
 
 	rec = do(t, first, http.MethodPost, "/api/transactions",
@@ -407,16 +421,23 @@ func TestOwnersAreIsolated(t *testing.T) {
 	rec = do(t, first, http.MethodPost, "/api/budgets", fmt.Sprintf(`{"category":%q,"limit":150}`, category))
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 	for _, owner := range []struct {
-		mux   http.Handler
-		limit float64
+		mux     http.Handler
+		limit   float64
+		percent float64
 	}{
-		{first, 150},
-		{second, 80},
+		{first, 150, 46.67},
+		{second, 80, 93.75},
 	} {
 		rec = do(t, owner.mux, http.MethodGet, "/api/budgets", "")
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		var budgets []BudgetResponse
 		require.NoError(t, json.NewDecoder(rec.Body).Decode(&budgets))
 		assert.Equal(t, []BudgetResponse{{Category: category, Limit: owner.limit}}, budgets)
+
+		rec = do(t, owner.mux, http.MethodGet, "/api/reports/summary?from=2026-01-01&to=2026-01-31", "")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var report ReportSummaryResponse
+		require.NoError(t, json.NewDecoder(rec.Body).Decode(&report))
+		assert.Equal(t, CategoryBudget{BudgetLimit: &owner.limit, BudgetUsedPercent: &owner.percent}, report.Categories[category])
 	}
 }

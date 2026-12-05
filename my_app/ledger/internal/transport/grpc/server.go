@@ -92,7 +92,16 @@ func (s *Server) GetReportSummary(ctx context.Context, req *ledgerv1.ReportSumma
 	if err != nil {
 		return nil, rpcError(err)
 	}
-	return &ledgerv1.ReportSummaryResponse{From: report.StartDate, To: report.EndDate, Totals: report.Totals}, nil
+	categories := make(map[string]*ledgerv1.CategoryBudget, len(report.Categories))
+	for category, budget := range report.Categories {
+		categories[category] = &ledgerv1.CategoryBudget{
+			BudgetLimit: budget.BudgetLimit, BudgetUsedPercent: budget.BudgetUsedPercent,
+		}
+	}
+	return &ledgerv1.ReportSummaryResponse{
+		From: report.StartDate, To: report.EndDate, Totals: report.Totals,
+		TotalExpenses: report.TotalExpenses, Categories: categories,
+	}, nil
 }
 
 func (s *Server) ImportTransactions(ctx context.Context, req *ledgerv1.ImportTransactionsRequest) (*ledgerv1.ImportTransactionsResponse, error) {

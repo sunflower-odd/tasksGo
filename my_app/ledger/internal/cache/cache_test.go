@@ -45,9 +45,11 @@ func TestReportCacheRoundTripTTLAndOwnerDeletion(t *testing.T) {
 		reports.DeleteReports(context.Background(), secondOwner)
 	})
 
-	first := domain.Report{StartDate: "2026-10-01", EndDate: "2026-10-31", Totals: map[string]float64{"food": 60}}
-	otherPeriod := domain.Report{StartDate: "2026-10-01", EndDate: "2026-12-31", Totals: map[string]float64{"food": 70}}
-	second := domain.Report{StartDate: first.StartDate, EndDate: first.EndDate, Totals: map[string]float64{"food": 90}}
+	first := domain.Report{StartDate: "2026-10-01", EndDate: "2026-10-31", Totals: map[string]float64{"food": 60}, TotalExpenses: 60, Categories: map[string]domain.CategoryBudget{"food": {}}}
+	otherPeriod := domain.Report{StartDate: "2026-10-01", EndDate: "2026-12-31", Totals: map[string]float64{"food": 70}, TotalExpenses: 70, Categories: map[string]domain.CategoryBudget{"food": {}}}
+	second := domain.Report{StartDate: first.StartDate, EndDate: first.EndDate, Totals: map[string]float64{"food": 90}, TotalExpenses: 90, Categories: map[string]domain.CategoryBudget{"food": {}}}
+	legacyKey := reportKeyPrefix(firstOwner) + first.StartDate + ":" + first.EndDate
+	require.NoError(t, client.Set(ctx, legacyKey, `{"from":"2026-10-01","to":"2026-10-31","totals":{"food":60}}`, reportCacheTTL).Err())
 	_, found := reports.Get(ctx, firstOwner, first.StartDate, first.EndDate)
 	require.False(t, found)
 

@@ -134,6 +134,10 @@ func (c *ReportCache) Get(ctx context.Context, ownerID int64, from, to string) (
 		fmt.Println("cache: could not parse cached report, get data from db:", cacheKey, err)
 		return domain.Report{}, false
 	}
+	if cached.Categories == nil {
+		fmt.Println("cache miss:", cacheKey)
+		return domain.Report{}, false
+	}
 
 	fmt.Println("cache hit:", cacheKey)
 	return cached, true
