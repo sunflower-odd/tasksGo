@@ -12,12 +12,12 @@ import (
 )
 
 type FinanceService interface {
-	SetBudget(ctx context.Context, b domain.Budget) error
-	ListBudgets(ctx context.Context) ([]domain.Budget, error)
-	AddTransaction(ctx context.Context, tx domain.Transaction) (domain.Transaction, error)
-	ListTransactions(ctx context.Context) ([]domain.Transaction, error)
-	GetReportSummary(ctx context.Context, from, to string) (domain.Report, error)
-	ImportTransactions(ctx context.Context, txs []domain.Transaction, workers int) (summary struct {
+	SetBudget(ctx context.Context, ownerID int64, b domain.Budget) error
+	ListBudgets(ctx context.Context, ownerID int64) ([]domain.Budget, error)
+	AddTransaction(ctx context.Context, ownerID int64, tx domain.Transaction) (domain.Transaction, error)
+	ListTransactions(ctx context.Context, ownerID int64) ([]domain.Transaction, error)
+	GetReportSummary(ctx context.Context, ownerID int64, from, to string) (domain.Report, error)
+	ImportTransactions(ctx context.Context, ownerID int64, txs []domain.Transaction, workers int) (summary struct {
 		Accepted int `json:"accepted"`
 		Rejected int `json:"rejected"`
 		Errors   []struct {
@@ -38,7 +38,7 @@ func New(budgets domain.BudgetRepository, expenses domain.ExpenseRepository, rep
 	return &financeService{budgets: budgets, expenses: expenses, cache: reportCache, cacheBudgets: budgetsCache}
 }
 
-func (s *financeService) GetReportSummary(ctx context.Context, from string, to string) (domain.Report, error) {
+func (s *financeService) GetReportSummary(ctx context.Context, ownerID int64, from string, to string) (domain.Report, error) {
 	fromDate, err := time.Parse("2006-01-02", from)
 	if err != nil {
 		return domain.Report{}, fmt.Errorf("%w: start date must be YYYY-MM-DD", domain.ErrInvalidPeriod)
@@ -57,7 +57,7 @@ func (s *financeService) GetReportSummary(ctx context.Context, from string, to s
 		return domain.Report{}, err
 	}
 	if s.cache != nil {
-		if report, found := s.cache.Get(ctx, from, to); found {
+		if report, found := s.cache.Get(ctx, ownerID, from, to); found {
 			if err := ctx.Err(); err != nil {
 				return domain.Report{}, err
 			}
@@ -65,16 +65,6 @@ func (s *financeService) GetReportSummary(ctx context.Context, from string, to s
 		}
 	}
 
-	categories, err := s.expenses.GetUniqueCategories(ctx)
-	if err != nil {
-		return domain.Report{}, fmt.Errorf("create reports: %w", err)
-	}
-
-	type categoryResult struct {
-		total float64
-		err   error
-	}
-	results := make([]categoryResult, len(categories))
 	// Один heartbeat на весь расчёт; каналы сигнализируют об окончании расчёта и выходе фоновой горутины.
 	calculationDone := make(chan struct{})
 	heartbeatDone := make(chan struct{})
@@ -98,36 +88,16 @@ func (s *financeService) GetReportSummary(ctx context.Context, from string, to s
 			}
 		}
 	}()
-	var wg sync.WaitGroup
-	for i, category := range categories {
-		if ctx.Err() != nil {
-			break
-		}
-		wg.Add(1)
-		go func(index int, category string) {
-			defer wg.Done()
-			if err := ctx.Err(); err != nil {
-				results[index].err = err
-				return
-			}
-			results[index].total, results[index].err = s.expenses.TotalByCategory(ctx, category, from, to)
-		}(i, category)
-	}
-	wg.Wait()
+
+	totals, err := s.expenses.TotalsByCategory(ctx, ownerID, from, to)
 	// Останавливаем heartbeat и ждём его выхода, прежде чем обрабатывать результаты или возвращать ошибку.
 	close(calculationDone)
 	<-heartbeatDone
 	if err := ctx.Err(); err != nil {
-		// Wait завершён: все рабочие горутины уже вышли
-		log.Printf("report calculation canceled via ctx.Done(): %v; all workers finished", err)
 		return domain.Report{}, err
 	}
-	totals := make(map[string]float64, len(categories))
-	for i, result := range results {
-		if result.err != nil {
-			return domain.Report{}, fmt.Errorf("create report for category %q: %w", categories[i], result.err)
-		}
-		totals[categories[i]] = result.total
+	if err != nil {
+		return domain.Report{}, err
 	}
 
 	report := domain.Report{
@@ -137,7 +107,7 @@ func (s *financeService) GetReportSummary(ctx context.Context, from string, to s
 	}
 
 	if s.cache != nil {
-		s.cache.Set(ctx, report)
+		s.cache.Set(ctx, ownerID, report)
 	}
 	if err := ctx.Err(); err != nil {
 		return domain.Report{}, err
@@ -147,16 +117,16 @@ func (s *financeService) GetReportSummary(ctx context.Context, from string, to s
 
 }
 
-func (s *financeService) SetBudget(ctx context.Context, b domain.Budget) error {
+func (s *financeService) SetBudget(ctx context.Context, ownerID int64, b domain.Budget) error {
 	if err := b.Validate(); err != nil {
 		return err
 	}
-	return s.budgets.Upsert(ctx, b)
+	return s.budgets.Upsert(ctx, ownerID, b)
 }
 
-func (s *financeService) ListBudgets(ctx context.Context) ([]domain.Budget, error) {
+func (s *financeService) ListBudgets(ctx context.Context, ownerID int64) ([]domain.Budget, error) {
 	if s.cacheBudgets != nil {
-		if budgets, found := s.cacheBudgets.GetBudgets(ctx); found {
+		if budgets, found := s.cacheBudgets.GetBudgets(ctx, ownerID); found {
 			if err := ctx.Err(); err != nil {
 				return []domain.Budget{}, err
 			}
@@ -164,23 +134,23 @@ func (s *financeService) ListBudgets(ctx context.Context) ([]domain.Budget, erro
 		}
 	}
 
-	budgets, err := s.budgets.List(ctx)
+	budgets, err := s.budgets.List(ctx, ownerID)
 	if err != nil {
 		return nil, err
 	}
 
 	if s.cacheBudgets != nil {
-		s.cacheBudgets.SetBudgets(ctx, budgets)
+		s.cacheBudgets.SetBudgets(ctx, ownerID, budgets)
 	}
 
 	return budgets, nil
 }
 
-func (s *financeService) ListTransactions(ctx context.Context) ([]domain.Transaction, error) {
-	return s.expenses.List(ctx)
+func (s *financeService) ListTransactions(ctx context.Context, ownerID int64) ([]domain.Transaction, error) {
+	return s.expenses.List(ctx, ownerID)
 }
 
-func (s *financeService) ImportTransactions(ctx context.Context, txs []domain.Transaction, workers int) (summary struct {
+func (s *financeService) ImportTransactions(ctx context.Context, ownerID int64, txs []domain.Transaction, workers int) (summary struct {
 	Accepted int `json:"accepted"`
 	Rejected int `json:"rejected"`
 	Errors   []struct {
@@ -243,7 +213,7 @@ func (s *financeService) ImportTransactions(ctx context.Context, txs []domain.Tr
 				}
 				err := ctx.Err()
 				if err == nil {
-					_, err = s.AddTransaction(ctx, task.tx)
+					_, err = s.AddTransaction(ctx, ownerID, task.tx)
 				}
 				<-task.slot
 				if err != nil && errors.Is(err, ctx.Err()) {
@@ -276,19 +246,19 @@ sendJobs:
 	return summary, ctx.Err()
 }
 
-func (s *financeService) AddTransaction(ctx context.Context, tx domain.Transaction) (domain.Transaction, error) {
+func (s *financeService) AddTransaction(ctx context.Context, ownerID int64, tx domain.Transaction) (domain.Transaction, error) {
 	if err := tx.Validate(); err != nil {
 		return domain.Transaction{}, err
 	}
 
-	budget, err := s.budgets.GetByCategory(ctx, tx.Category)
+	budget, err := s.budgets.GetByCategory(ctx, ownerID, tx.Category)
 
 	if errors.Is(err, domain.ErrBudgetNotFound) {
 		// бюджета для категории нет — добавляем без проверки лимита
 	} else if err != nil {
 		return domain.Transaction{}, err
 	} else {
-		spent, err := s.expenses.SumByCategory(ctx, tx.Category)
+		spent, err := s.expenses.SumByCategory(ctx, ownerID, tx.Category)
 		if err != nil {
 			return domain.Transaction{}, err
 		}
@@ -297,7 +267,7 @@ func (s *financeService) AddTransaction(ctx context.Context, tx domain.Transacti
 		}
 	}
 
-	id, err := s.expenses.Add(ctx, tx)
+	id, err := s.expenses.Add(ctx, ownerID, tx)
 	if err != nil {
 		return domain.Transaction{}, err
 	}

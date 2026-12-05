@@ -7,11 +7,13 @@
 бюджета категории, отклоняется с ошибкой `budget exceeded` и в базу не попадает.
 
 **Кеш отчётов.** Отчёт `GetReportSummary(ctx, from, to)` (суммы трат по категориям за период)
-кешируется в **Redis** под ключом `report:summary:<from>:<to>` с TTL **30 секунд**:
+кешируется в **Redis** под ключом `report:summary:owner:<owner_id>:<from>:<to>` с TTL **30 секунд**:
 первый запрос считается в БД (`cache miss` → `cache set`), повторные в течение 30 секунд
 берутся из Redis (`cache hit`). Если Redis недоступен, отчёт считается из БД — кеш не обязателен.
 
 Подключение к БД выполняет фабрика `ledger.NewService(ctx)` (см. раздел «Архитектура»).
+Данные и ключи Redis разделены по `owner_id`.
+
 Redis подключает фабрика; если он недоступен, сервис работает без кеша.
 
 ## Архитектура: слои и каталоги
@@ -121,16 +123,16 @@ go run ./cmd/ledger
 Connected to database
 Connected to Redis
 ...
-cache miss: report:summary:2026-10-01:2026-10-31
-cache set: report:summary:2026-10-01:2026-10-31 TTL 30s
-cache hit: report:summary:2026-10-01:2026-10-31
+cache miss: report:summary:owner:1:2026-10-01:2026-10-31
+cache set: report:summary:owner:1:2026-10-01:2026-10-31 TTL 30s
+cache hit: report:summary:owner:1:2026-10-01:2026-10-31
 ```
 
 Проверить кеш в Redis:
 
 ```bash
 docker exec -it cashcraft-redis redis-cli KEYS 'report:*'
-docker exec -it cashcraft-redis redis-cli TTL report:summary:2026-10-01:2026-10-31
+docker exec -it cashcraft-redis redis-cli TTL report:summary:owner:1:2026-10-01:2026-10-31
 ```
 
 HTTP-проверка (cURL) — через сервис gateway, см. `../gateway/README.md`.

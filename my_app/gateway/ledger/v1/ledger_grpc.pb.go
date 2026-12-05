@@ -11,7 +11,6 @@ import (
 	grpc "google.golang.org/grpc"
 	codes "google.golang.org/grpc/codes"
 	status "google.golang.org/grpc/status"
-	emptypb "google.golang.org/protobuf/types/known/emptypb"
 )
 
 // This is a compile-time assertion to ensure that this generated file
@@ -33,9 +32,9 @@ const (
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type LedgerServiceClient interface {
 	AddTransaction(ctx context.Context, in *CreateTransactionRequest, opts ...grpc.CallOption) (*Transaction, error)
-	ListTransactions(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*ListTransactionsResponse, error)
+	ListTransactions(ctx context.Context, in *OwnerRequest, opts ...grpc.CallOption) (*ListTransactionsResponse, error)
 	SetBudget(ctx context.Context, in *CreateBudgetRequest, opts ...grpc.CallOption) (*Budget, error)
-	ListBudgets(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*ListBudgetsResponse, error)
+	ListBudgets(ctx context.Context, in *OwnerRequest, opts ...grpc.CallOption) (*ListBudgetsResponse, error)
 	GetReportSummary(ctx context.Context, in *ReportSummaryRequest, opts ...grpc.CallOption) (*ReportSummaryResponse, error)
 	ImportTransactions(ctx context.Context, in *ImportTransactionsRequest, opts ...grpc.CallOption) (*ImportTransactionsResponse, error)
 }
@@ -58,7 +57,7 @@ func (c *ledgerServiceClient) AddTransaction(ctx context.Context, in *CreateTran
 	return out, nil
 }
 
-func (c *ledgerServiceClient) ListTransactions(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*ListTransactionsResponse, error) {
+func (c *ledgerServiceClient) ListTransactions(ctx context.Context, in *OwnerRequest, opts ...grpc.CallOption) (*ListTransactionsResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListTransactionsResponse)
 	err := c.cc.Invoke(ctx, LedgerService_ListTransactions_FullMethodName, in, out, cOpts...)
@@ -78,7 +77,7 @@ func (c *ledgerServiceClient) SetBudget(ctx context.Context, in *CreateBudgetReq
 	return out, nil
 }
 
-func (c *ledgerServiceClient) ListBudgets(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*ListBudgetsResponse, error) {
+func (c *ledgerServiceClient) ListBudgets(ctx context.Context, in *OwnerRequest, opts ...grpc.CallOption) (*ListBudgetsResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListBudgetsResponse)
 	err := c.cc.Invoke(ctx, LedgerService_ListBudgets_FullMethodName, in, out, cOpts...)
@@ -113,9 +112,9 @@ func (c *ledgerServiceClient) ImportTransactions(ctx context.Context, in *Import
 // for forward compatibility.
 type LedgerServiceServer interface {
 	AddTransaction(context.Context, *CreateTransactionRequest) (*Transaction, error)
-	ListTransactions(context.Context, *emptypb.Empty) (*ListTransactionsResponse, error)
+	ListTransactions(context.Context, *OwnerRequest) (*ListTransactionsResponse, error)
 	SetBudget(context.Context, *CreateBudgetRequest) (*Budget, error)
-	ListBudgets(context.Context, *emptypb.Empty) (*ListBudgetsResponse, error)
+	ListBudgets(context.Context, *OwnerRequest) (*ListBudgetsResponse, error)
 	GetReportSummary(context.Context, *ReportSummaryRequest) (*ReportSummaryResponse, error)
 	ImportTransactions(context.Context, *ImportTransactionsRequest) (*ImportTransactionsResponse, error)
 	mustEmbedUnimplementedLedgerServiceServer()
@@ -131,13 +130,13 @@ type UnimplementedLedgerServiceServer struct{}
 func (UnimplementedLedgerServiceServer) AddTransaction(context.Context, *CreateTransactionRequest) (*Transaction, error) {
 	return nil, status.Error(codes.Unimplemented, "method AddTransaction not implemented")
 }
-func (UnimplementedLedgerServiceServer) ListTransactions(context.Context, *emptypb.Empty) (*ListTransactionsResponse, error) {
+func (UnimplementedLedgerServiceServer) ListTransactions(context.Context, *OwnerRequest) (*ListTransactionsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListTransactions not implemented")
 }
 func (UnimplementedLedgerServiceServer) SetBudget(context.Context, *CreateBudgetRequest) (*Budget, error) {
 	return nil, status.Error(codes.Unimplemented, "method SetBudget not implemented")
 }
-func (UnimplementedLedgerServiceServer) ListBudgets(context.Context, *emptypb.Empty) (*ListBudgetsResponse, error) {
+func (UnimplementedLedgerServiceServer) ListBudgets(context.Context, *OwnerRequest) (*ListBudgetsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListBudgets not implemented")
 }
 func (UnimplementedLedgerServiceServer) GetReportSummary(context.Context, *ReportSummaryRequest) (*ReportSummaryResponse, error) {
@@ -186,7 +185,7 @@ func _LedgerService_AddTransaction_Handler(srv interface{}, ctx context.Context,
 }
 
 func _LedgerService_ListTransactions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(emptypb.Empty)
+	in := new(OwnerRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
@@ -198,7 +197,7 @@ func _LedgerService_ListTransactions_Handler(srv interface{}, ctx context.Contex
 		FullMethod: LedgerService_ListTransactions_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(LedgerServiceServer).ListTransactions(ctx, req.(*emptypb.Empty))
+		return srv.(LedgerServiceServer).ListTransactions(ctx, req.(*OwnerRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -222,7 +221,7 @@ func _LedgerService_SetBudget_Handler(srv interface{}, ctx context.Context, dec 
 }
 
 func _LedgerService_ListBudgets_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(emptypb.Empty)
+	in := new(OwnerRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
@@ -234,7 +233,7 @@ func _LedgerService_ListBudgets_Handler(srv interface{}, ctx context.Context, de
 		FullMethod: LedgerService_ListBudgets_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(LedgerServiceServer).ListBudgets(ctx, req.(*emptypb.Empty))
+		return srv.(LedgerServiceServer).ListBudgets(ctx, req.(*OwnerRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }

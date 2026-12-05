@@ -17,12 +17,12 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/types/known/emptypb"
 
 	ledgerv1 "gateway/ledger/v1"
 )
 
 const jsonCT = "application/json; charset=utf-8"
+const testOwnerID int64 = 1
 
 func newTestService(t *testing.T) ledgerv1.LedgerServiceClient {
 	t.Helper()
@@ -37,8 +37,12 @@ func newTestService(t *testing.T) ledgerv1.LedgerServiceClient {
 }
 
 func newTestMux(svc ledgerv1.LedgerServiceClient) *http.ServeMux {
+	return newTestMuxForOwner(svc, testOwnerID)
+}
+
+func newTestMuxForOwner(svc ledgerv1.LedgerServiceClient, ownerID int64) *http.ServeMux {
 	mux := http.NewServeMux()
-	RegisterRoutes(mux, NewHandler(svc))
+	RegisterRoutes(mux, NewHandler(svc, ownerID))
 	return mux
 }
 
@@ -59,7 +63,7 @@ func countByCategory(t *testing.T, svc ledgerv1.LedgerServiceClient, category st
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), defaultRequestTimeout)
 	defer cancel()
-	list, err := svc.ListTransactions(ctx, &emptypb.Empty{})
+	list, err := svc.ListTransactions(ctx, &ledgerv1.OwnerRequest{OwnerId: testOwnerID})
 	require.NoError(t, err)
 	n := 0
 	for _, tx := range list.GetTransactions() {
@@ -248,9 +252,12 @@ type transactionRPCError struct {
 	code codes.Code
 }
 
-func (c transactionRPCError) AddTransaction(ctx context.Context, _ *ledgerv1.CreateTransactionRequest, _ ...grpc.CallOption) (*ledgerv1.Transaction, error) {
+func (c transactionRPCError) AddTransaction(ctx context.Context, req *ledgerv1.CreateTransactionRequest, _ ...grpc.CallOption) (*ledgerv1.Transaction, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		c.t.Error("Ledger request has no deadline")
+	}
+	if req.GetOwnerId() != testOwnerID {
+		c.t.Error("Ledger request has an unexpected owner")
 	}
 	return nil, status.Error(c.code, "Ledger error")
 }
@@ -290,4 +297,57 @@ func TestBulkImport(t *testing.T) {
 	rec = do(t, mux, http.MethodPost, "/api/transactions/bulk", `[]`)
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.JSONEq(t, `{"accepted":0,"rejected":0,"errors":[]}`, rec.Body.String())
+}
+
+func TestOwnersAreIsolated(t *testing.T) {
+	client := newTestService(t)
+	ownerID := time.Now().UnixNano()
+	first := newTestMuxForOwner(client, ownerID)
+	second := newTestMuxForOwner(client, ownerID+1)
+	category := testCategory()
+
+	rec := do(t, first, http.MethodPost, "/api/budgets", fmt.Sprintf(`{"category":%q,"limit":100}`, category))
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	rec = do(t, second, http.MethodPost, "/api/budgets", fmt.Sprintf(`{"category":%q,"limit":80}`, category))
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+	bulk := fmt.Sprintf(`[{"amount":60,"category":%q,"date":"2026-01-15","owner_id":%d}]`, category, ownerID+1)
+	rec = do(t, first, http.MethodPost, "/api/transactions/bulk", bulk)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.JSONEq(t, `{"accepted":1,"rejected":0,"errors":[]}`, rec.Body.String())
+	transaction := fmt.Sprintf(`{"amount":75,"category":%q,"date":"2026-01-15"}`, category)
+	rec = do(t, second, http.MethodPost, "/api/transactions", transaction)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	rec = do(t, first, http.MethodPost, "/api/transactions", transaction)
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+
+	for _, owner := range []struct {
+		mux    *http.ServeMux
+		limit  float64
+		amount float64
+	}{
+		{first, 100, 60},
+		{second, 80, 75},
+	} {
+		for range 2 {
+			rec = do(t, owner.mux, http.MethodGet, "/api/budgets", "")
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			var budgets []BudgetResponse
+			require.NoError(t, json.NewDecoder(rec.Body).Decode(&budgets))
+			assert.Equal(t, []BudgetResponse{{Category: category, Limit: owner.limit}}, budgets)
+
+			rec = do(t, owner.mux, http.MethodGet, "/api/reports/summary?from=2026-01-01&to=2026-01-31", "")
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			var report ReportSummaryResponse
+			require.NoError(t, json.NewDecoder(rec.Body).Decode(&report))
+			assert.Equal(t, map[string]float64{category: owner.amount}, report.Totals)
+		}
+		rec = do(t, owner.mux, http.MethodGet, "/api/transactions", "")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var transactions []TransactionResponse
+		require.NoError(t, json.NewDecoder(rec.Body).Decode(&transactions))
+		require.Len(t, transactions, 1)
+		assert.Equal(t, category, transactions[0].Category)
+		assert.Equal(t, owner.amount, transactions[0].Amount)
+	}
 }

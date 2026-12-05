@@ -21,7 +21,7 @@ type Validatable = domain.Validatable
 
 var CheckValid = domain.CheckValid
 
-func LoadBudgets(ctx context.Context, svc Service, r io.Reader) error {
+func LoadBudgets(ctx context.Context, svc Service, ownerID int64, r io.Reader) error {
 	var loadedBudgets []Budget
 	err := json.NewDecoder(r).Decode(&loadedBudgets)
 
@@ -30,7 +30,7 @@ func LoadBudgets(ctx context.Context, svc Service, r io.Reader) error {
 	}
 
 	for _, budget := range loadedBudgets {
-		if err := svc.SetBudget(ctx, budget); err != nil {
+		if err := svc.SetBudget(ctx, ownerID, budget); err != nil {
 			return fmt.Errorf("invalid budget for category %q: %w", budget.Category, err)
 		}
 	}
@@ -39,7 +39,7 @@ func LoadBudgets(ctx context.Context, svc Service, r io.Reader) error {
 
 // DeleteCategory удаляет бюджет и все траты категории (используется тестами для очистки)
 // тк используется только в тестах - можно не принимать контекст тут
-func DeleteCategory(category string) error {
+func DeleteCategory(ownerID int64, category string) error {
 
 	myConn, err := db.Connect(context.Background())
 	if err != nil {
@@ -48,12 +48,12 @@ func DeleteCategory(category string) error {
 	defer myConn.Close()
 
 	if _, err := myConn.Exec(
-		"DELETE FROM expenses WHERE category=$1", category,
+		"DELETE FROM expenses WHERE owner_id=$1 AND category=$2", ownerID, category,
 	); err != nil {
 		return fmt.Errorf("delete expenses for category %q: %w", category, err)
 	}
 
-	if _, err := myConn.Exec("DELETE FROM budgets WHERE category=$1", category); err != nil {
+	if _, err := myConn.Exec("DELETE FROM budgets WHERE owner_id=$1 AND category=$2", ownerID, category); err != nil {
 		return fmt.Errorf("delete budget for category %q: %w", category, err)
 	}
 	return nil

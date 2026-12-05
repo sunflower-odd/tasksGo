@@ -29,6 +29,7 @@ healthcheck. Без Redis Ledger формирует отчёты без кеши
 | Переменная | Назначение | Значение по умолчанию |
 |---|---|---|
 | `LEDGER_ADDR` | Адрес gRPC-сервера для Gateway | `ledger:50051` в Compose, `localhost:50051` при локальном запуске |
+| `OWNER_ID` | Владелец данных для локального запуска Gateway | `1` |
 | `LEDGER_PORT` | Порт Ledger внутри контейнера | `50051`, наружу не публикуется |
 | `GATEWAY_HOST_PORT` | Опубликованный HTTP-порт Gateway | `8080` |
 | `PORT` | Порт HTTP-сервера при локальном запуске Gateway | `8083`, внутри контейнера задан `8080` |
@@ -40,6 +41,9 @@ healthcheck. Без Redis Ledger формирует отчёты без кеши
 После изменения порта или учётных данных PostgreSQL в `.env` необходимо
 обновить `DATABASE_URL` для Goose. При изменении `LEDGER_PORT` в `.env`
 адрес `LEDGER_ADDR` должен указывать на тот же порт.
+
+До подключения JWT все запросы Gateway используют один `OWNER_ID` из окружения.
+Миграция `00002_add_owner_id.sql` присваивает существующим бюджетам и транзакциям владельца `1`.
 
 ## Локальный запуск без Compose
 
@@ -212,16 +216,16 @@ curl -i "http://localhost:8083/api/reports/summary?from=2026-10-01&to=2026-10-31
 В журнале Ledger видны обращения к кешу.
 
 ```
-cache miss: report:summary:2026-10-01:2026-10-31
-cache set: report:summary:2026-10-01:2026-10-31 TTL 30s
-cache hit: report:summary:2026-10-01:2026-10-31
+cache miss: report:summary:owner:1:2026-10-01:2026-10-31
+cache set: report:summary:owner:1:2026-10-01:2026-10-31 TTL 30s
+cache hit: report:summary:owner:1:2026-10-01:2026-10-31
 ```
 
 Через 30 секунд ключ истекает, и следующий запрос снова будет `cache miss`.
 Посмотреть ключ и оставшееся время жизни:
 
 ```bash
-docker exec -it cashcraft-redis redis-cli TTL report:summary:2026-10-01:2026-10-31
+docker exec -it cashcraft-redis redis-cli TTL report:summary:owner:1:2026-10-01:2026-10-31
 ```
 
 ### Проверка, что данные лежат в PostgreSQL

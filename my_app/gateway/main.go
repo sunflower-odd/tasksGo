@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"time"
 
 	"google.golang.org/grpc"
@@ -17,6 +18,15 @@ import (
 )
 
 func main() {
+	ownerID := int64(1)
+	if value := os.Getenv("OWNER_ID"); value != "" {
+		parsedID, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || parsedID <= 0 {
+			log.Fatal("OWNER_ID must be a positive integer")
+		}
+		ownerID = parsedID
+	}
+
 	ledgerAddr := os.Getenv("LEDGER_ADDR")
 	if ledgerAddr == "" {
 		ledgerAddr = "localhost:50051"
@@ -42,7 +52,7 @@ func main() {
 	mux.HandleFunc("GET /ping", func(w http.ResponseWriter, _ *http.Request) {
 		w.Write([]byte("pong"))
 	})
-	api.RegisterRoutes(mux, api.NewHandler(ledgerv1.NewLedgerServiceClient(conn)))
+	api.RegisterRoutes(mux, api.NewHandler(ledgerv1.NewLedgerServiceClient(conn), ownerID))
 
 	port := os.Getenv("PORT")
 	if port == "" {

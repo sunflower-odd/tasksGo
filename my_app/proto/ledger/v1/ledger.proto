@@ -2,20 +2,28 @@ syntax = "proto3";
 
 package ledger.v1;
 
-import "google/protobuf/empty.proto";
-
 option go_package = "ledger/ledger/v1;ledgerv1";
 
 service LedgerService {
   rpc AddTransaction(CreateTransactionRequest) returns (Transaction);
-  rpc ListTransactions(google.protobuf.Empty) returns (ListTransactionsResponse);
+  rpc ListTransactions(OwnerRequest) returns (ListTransactionsResponse);
   rpc SetBudget(CreateBudgetRequest) returns (Budget);
-  rpc ListBudgets(google.protobuf.Empty) returns (ListBudgetsResponse);
+  rpc ListBudgets(OwnerRequest) returns (ListBudgetsResponse);
   rpc GetReportSummary(ReportSummaryRequest) returns (ReportSummaryResponse);
   rpc ImportTransactions(ImportTransactionsRequest) returns (ImportTransactionsResponse);
 }
 
+message OwnerRequest {
+  int64 owner_id = 1;
+}
+
 message CreateTransactionRequest {
+  reserved 1 to 4;
+  int64 owner_id = 5;
+  TransactionInput transaction = 6;
+}
+
+message TransactionInput {
   double amount = 1;
   string category = 2;
   string description = 3;
@@ -38,6 +46,7 @@ message CreateBudgetRequest {
   string category = 1;
   double limit = 2;
   string period = 3;
+  int64 owner_id = 4;
 }
 
 message Budget {
@@ -53,6 +62,7 @@ message ListBudgetsResponse {
 message ReportSummaryRequest {
   string from = 1;
   string to = 2;
+  int64 owner_id = 3;
 }
 
 message ReportSummaryResponse {
@@ -62,8 +72,9 @@ message ReportSummaryResponse {
 }
 
 message ImportTransactionsRequest {
-  repeated CreateTransactionRequest transactions = 1;
+  repeated TransactionInput transactions = 1;
   int32 workers = 2;
+  int64 owner_id = 3;
 }
 
 message ImportTransactionsResponse {

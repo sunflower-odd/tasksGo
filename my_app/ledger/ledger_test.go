@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const testOwnerID int64 = 1
+
 func testCategory(t *testing.T) string {
 	t.Helper()
 
@@ -21,13 +23,13 @@ func testCategory(t *testing.T) string {
 	t.Cleanup(func() { _ = closeFn() }) // после теста закрываем созданные подключения к БД и Redis
 
 	category := fmt.Sprintf("test-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = DeleteCategory(category) })
+	t.Cleanup(func() { _ = DeleteCategory(testOwnerID, category) })
 	return category
 }
 
 func countByCategory(t *testing.T, svc Service, category string) int {
 	t.Helper()
-	list, err := svc.ListTransactions(context.Background())
+	list, err := svc.ListTransactions(context.Background(), testOwnerID)
 	require.NoError(t, err)
 	n := 0
 	for _, tx := range list {
@@ -199,16 +201,16 @@ func TestBudgetLimit(t *testing.T) {
 	t.Cleanup(func() { closeFn() })
 	category := testCategory(t)
 
-	err = svc.SetBudget(ctx, Budget{Category: category, Limit: 5000})
+	err = svc.SetBudget(ctx, testOwnerID, Budget{Category: category, Limit: 5000})
 	assert.NoError(t, err)
 
 	// в пределах лимита
-	_, err = svc.AddTransaction(ctx, Transaction{Amount: 3000, Category: category, Date: "2026-10-30"})
+	_, err = svc.AddTransaction(ctx, testOwnerID, Transaction{Amount: 3000, Category: category, Date: "2026-10-30"})
 	assert.NoError(t, err)
 	assert.Equal(t, 1, countByCategory(t, svc, category))
 
 	// 3000 + 2500 > 5000 — превышение, запись не добавляется
-	_, err = svc.AddTransaction(ctx, Transaction{Amount: 2500, Category: category, Date: "2026-10-30"})
+	_, err = svc.AddTransaction(ctx, testOwnerID, Transaction{Amount: 2500, Category: category, Date: "2026-10-30"})
 	assert.ErrorIs(t, err, ErrBudgetExceeded)
 	assert.Equal(t, 1, countByCategory(t, svc, category))
 }

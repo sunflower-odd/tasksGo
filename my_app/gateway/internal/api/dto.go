@@ -49,8 +49,8 @@ type ImportErrorResponse struct {
 	Error string `json:"error"`
 }
 
-func (req CreateTransactionRequest) toProto() *ledgerv1.CreateTransactionRequest {
-	return &ledgerv1.CreateTransactionRequest{
+func (req CreateTransactionRequest) toProto() *ledgerv1.TransactionInput {
+	return &ledgerv1.TransactionInput{
 		Amount: req.Amount, Category: req.Category, Description: req.Description, Date: req.Date,
 	}
 }

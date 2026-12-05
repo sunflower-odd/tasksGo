@@ -12,14 +12,14 @@ type Budget struct {
 }
 
 type BudgetRepository interface {
-	Upsert(ctx context.Context, b Budget) error
-	GetByCategory(ctx context.Context, category string) (Budget, error)
-	List(ctx context.Context) ([]Budget, error)
+	Upsert(ctx context.Context, ownerID int64, b Budget) error
+	GetByCategory(ctx context.Context, ownerID int64, category string) (Budget, error)
+	List(ctx context.Context, ownerID int64) ([]Budget, error)
 }
 
 type BudgetCache interface {
-	GetBudgets(ctx context.Context) ([]Budget, bool) // bool = нашли в кеше
-	SetBudgets(ctx context.Context, r []Budget)
+	GetBudgets(ctx context.Context, ownerID int64) ([]Budget, bool) // bool = нашли в кеше
+	SetBudgets(ctx context.Context, ownerID int64, r []Budget)
 }
 
 func (b Budget) Validate() error {

@@ -11,6 +11,8 @@ import (
 )
 
 func main() {
+	const ownerID int64 = 1
+
 	fmt.Println("Ledger service started")
 
 	ctx := context.Background()
@@ -52,7 +54,7 @@ func main() {
 		{Category: "electronics", Limit: 100000, Period: "2026/10"},
 		{Category: "furniture", Limit: 200000, Period: "2026/10"},
 	} {
-		if err := svc.SetBudget(ctx, budget); err != nil {
+		if err := svc.SetBudget(ctx, ownerID, budget); err != nil {
 			fmt.Printf("Could not set budget for %q: %v\n", budget.Category, err)
 			return
 		}
@@ -65,14 +67,14 @@ func main() {
 	}
 	defer f.Close()
 
-	err = ledger.LoadBudgets(ctx, svc, bufio.NewReader(f))
+	err = ledger.LoadBudgets(ctx, svc, ownerID, bufio.NewReader(f))
 
 	if err != nil {
 		fmt.Println("file can not be read:", err)
 		return
 	}
 
-	transactions, err := svc.ListTransactions(ctx)
+	transactions, err := svc.ListTransactions(ctx, ownerID)
 	if err != nil {
 		fmt.Println("Could not list transactions:", err)
 		return
@@ -96,7 +98,7 @@ func main() {
 			fmt.Printf("Transaction already exists: %s, %s, %.2f\n", tx.Date, tx.Category, tx.Amount)
 			continue
 		}
-		created, err := svc.AddTransaction(ctx, tx)
+		created, err := svc.AddTransaction(ctx, ownerID, tx)
 		if err != nil {
 			fmt.Println("Transaction has been rejected:", err)
 			continue
@@ -107,7 +109,7 @@ func main() {
 	fmt.Println(transactions)
 
 	for i := 0; i < 2; i++ {
-		report, err := svc.GetReportSummary(ctx, "2026-10-01", "2026-10-31")
+		report, err := svc.GetReportSummary(ctx, ownerID, "2026-10-01", "2026-10-31")
 		if err != nil {
 			fmt.Println("Could not get report:", err)
 			continue

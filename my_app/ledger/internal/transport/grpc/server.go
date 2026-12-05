@@ -7,7 +7,6 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/types/known/emptypb"
 	ledgerv1 "ledger/ledger/v1"
 
 	"ledger/internal/domain"
@@ -24,22 +23,28 @@ func NewServer(service service.FinanceService) *Server {
 }
 
 func (s *Server) AddTransaction(ctx context.Context, req *ledgerv1.CreateTransactionRequest) (*ledgerv1.Transaction, error) {
-	tx := transactionFromProto(req)
+	if err := validateOwnerID(req.GetOwnerId()); err != nil {
+		return nil, err
+	}
+	tx := transactionFromProto(req.GetTransaction())
 	if err := tx.Validate(); err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 	if _, err := time.Parse(time.DateOnly, tx.Date); err != nil {
 		return nil, status.Error(codes.InvalidArgument, "transaction date must be a valid date in YYYY-MM-DD format")
 	}
-	created, err := s.service.AddTransaction(ctx, tx)
+	created, err := s.service.AddTransaction(ctx, req.GetOwnerId(), tx)
 	if err != nil {
 		return nil, rpcError(err)
 	}
 	return transactionToProto(created), nil
 }
 
-func (s *Server) ListTransactions(ctx context.Context, _ *emptypb.Empty) (*ledgerv1.ListTransactionsResponse, error) {
-	txs, err := s.service.ListTransactions(ctx)
+func (s *Server) ListTransactions(ctx context.Context, req *ledgerv1.OwnerRequest) (*ledgerv1.ListTransactionsResponse, error) {
+	if err := validateOwnerID(req.GetOwnerId()); err != nil {
+		return nil, err
+	}
+	txs, err := s.service.ListTransactions(ctx, req.GetOwnerId())
 	if err != nil {
 		return nil, rpcError(err)
 	}
@@ -51,18 +56,24 @@ func (s *Server) ListTransactions(ctx context.Context, _ *emptypb.Empty) (*ledge
 }
 
 func (s *Server) SetBudget(ctx context.Context, req *ledgerv1.CreateBudgetRequest) (*ledgerv1.Budget, error) {
+	if err := validateOwnerID(req.GetOwnerId()); err != nil {
+		return nil, err
+	}
 	budget := domain.Budget{Category: req.GetCategory(), Limit: req.GetLimit(), Period: req.GetPeriod()}
 	if err := budget.Validate(); err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
-	if err := s.service.SetBudget(ctx, budget); err != nil {
+	if err := s.service.SetBudget(ctx, req.GetOwnerId(), budget); err != nil {
 		return nil, rpcError(err)
 	}
 	return budgetToProto(budget), nil
 }
 
-func (s *Server) ListBudgets(ctx context.Context, _ *emptypb.Empty) (*ledgerv1.ListBudgetsResponse, error) {
-	budgets, err := s.service.ListBudgets(ctx)
+func (s *Server) ListBudgets(ctx context.Context, req *ledgerv1.OwnerRequest) (*ledgerv1.ListBudgetsResponse, error) {
+	if err := validateOwnerID(req.GetOwnerId()); err != nil {
+		return nil, err
+	}
+	budgets, err := s.service.ListBudgets(ctx, req.GetOwnerId())
 	if err != nil {
 		return nil, rpcError(err)
 	}
@@ -74,7 +85,10 @@ func (s *Server) ListBudgets(ctx context.Context, _ *emptypb.Empty) (*ledgerv1.L
 }
 
 func (s *Server) GetReportSummary(ctx context.Context, req *ledgerv1.ReportSummaryRequest) (*ledgerv1.ReportSummaryResponse, error) {
-	report, err := s.service.GetReportSummary(ctx, req.GetFrom(), req.GetTo())
+	if err := validateOwnerID(req.GetOwnerId()); err != nil {
+		return nil, err
+	}
+	report, err := s.service.GetReportSummary(ctx, req.GetOwnerId(), req.GetFrom(), req.GetTo())
 	if err != nil {
 		return nil, rpcError(err)
 	}
@@ -82,6 +96,9 @@ func (s *Server) GetReportSummary(ctx context.Context, req *ledgerv1.ReportSumma
 }
 
 func (s *Server) ImportTransactions(ctx context.Context, req *ledgerv1.ImportTransactionsRequest) (*ledgerv1.ImportTransactionsResponse, error) {
+	if err := validateOwnerID(req.GetOwnerId()); err != nil {
+		return nil, err
+	}
 	if req.GetWorkers() <= 0 {
 		return nil, status.Error(codes.InvalidArgument, "workers must be positive")
 	}
@@ -89,7 +106,7 @@ func (s *Server) ImportTransactions(ctx context.Context, req *ledgerv1.ImportTra
 	for _, tx := range req.GetTransactions() {
 		txs = append(txs, transactionFromProto(tx))
 	}
-	summary, err := s.service.ImportTransactions(ctx, txs, int(req.GetWorkers()))
+	summary, err := s.service.ImportTransactions(ctx, req.GetOwnerId(), txs, int(req.GetWorkers()))
 	if err != nil {
 		return nil, rpcError(err)
 	}
@@ -104,7 +121,7 @@ func (s *Server) ImportTransactions(ctx context.Context, req *ledgerv1.ImportTra
 	return response, nil
 }
 
-func transactionFromProto(tx *ledgerv1.CreateTransactionRequest) domain.Transaction {
+func transactionFromProto(tx *ledgerv1.TransactionInput) domain.Transaction {
 	return domain.Transaction{
 		Amount: tx.GetAmount(), Category: tx.GetCategory(),
 		Description: tx.GetDescription(), Date: tx.GetDate(),
@@ -120,6 +137,13 @@ func transactionToProto(tx domain.Transaction) *ledgerv1.Transaction {
 
 func budgetToProto(budget domain.Budget) *ledgerv1.Budget {
 	return &ledgerv1.Budget{Category: budget.Category, Limit: budget.Limit, Period: budget.Period}
+}
+
+func validateOwnerID(ownerID int64) error {
+	if ownerID <= 0 {
+		return status.Error(codes.InvalidArgument, "owner_id must be positive")
+	}
+	return nil
 }
 
 func rpcError(err error) error {
