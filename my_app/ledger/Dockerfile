@@ -5,11 +5,12 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
-RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /tmp/ledger ./cmd/ledger
+RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /tmp/ledger ./cmd/ledger-server
 
 FROM alpine:3.24 AS runner
 
 WORKDIR /app
 COPY --from=builder /tmp/ledger ./ledger
-COPY --from=builder /src/budgets.json ./budgets.json
+EXPOSE 50051
+
 ENTRYPOINT ["/app/ledger"]

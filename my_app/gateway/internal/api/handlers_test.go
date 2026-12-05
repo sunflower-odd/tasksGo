@@ -4,32 +4,39 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"ledger"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/emptypb"
+
+	ledgerv1 "gateway/ledger/v1"
 )
 
 const jsonCT = "application/json; charset=utf-8"
 
-// получает сервис через фабрику ledger
-func newTestService(t *testing.T) ledger.Service {
+func newTestService(t *testing.T) ledgerv1.LedgerServiceClient {
 	t.Helper()
-	svc, closeFn, err := ledger.NewService(context.Background())
-	if err != nil {
-		t.Skipf("database is not available: %v", err)
+	address := os.Getenv("LEDGER_TEST_ADDR")
+	if address == "" {
+		t.Skip("LEDGER_TEST_ADDR is required for tests against Ledger")
 	}
-	t.Cleanup(func() { _ = closeFn() })
-	return svc
+	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	return ledgerv1.NewLedgerServiceClient(conn)
 }
 
-// собирает маршруты с обработчиками поверх переданного сервиса
-func newTestMux(svc ledger.Service) *http.ServeMux {
+func newTestMux(svc ledgerv1.LedgerServiceClient) *http.ServeMux {
 	mux := http.NewServeMux()
 	RegisterRoutes(mux, NewHandler(svc))
 	return mux
@@ -44,21 +51,19 @@ func do(t *testing.T, h http.Handler, method, path, body string) *httptest.Respo
 	return rec
 }
 
-// testCategory пропускает тест, если БД недоступна, и возвращает уникальную категорию, данные которой удаляются после теста
-func testCategory(t *testing.T) string {
-	t.Helper()
-	category := fmt.Sprintf("test-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = ledger.DeleteCategory(category) })
-	return category
+func testCategory() string {
+	return fmt.Sprintf("test-%d", time.Now().UnixNano())
 }
 
-func countByCategory(t *testing.T, svc ledger.Service, category string) int {
+func countByCategory(t *testing.T, svc ledgerv1.LedgerServiceClient, category string) int {
 	t.Helper()
-	list, err := svc.ListTransactions(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), defaultRequestTimeout)
+	defer cancel()
+	list, err := svc.ListTransactions(ctx, &emptypb.Empty{})
 	require.NoError(t, err)
 	n := 0
-	for _, tx := range list {
-		if tx.Category == category {
+	for _, tx := range list.GetTransactions() {
+		if tx.GetCategory() == category {
 			n++
 		}
 	}
@@ -67,7 +72,7 @@ func countByCategory(t *testing.T, svc ledger.Service, category string) int {
 
 func TestCreateAndListBudgets(t *testing.T) {
 	svc := newTestService(t)
-	category := testCategory(t)
+	category := testCategory()
 	mux := newTestMux(svc)
 
 	// POST
@@ -109,7 +114,11 @@ func TestCreateBudgetBadRequest(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rec := do(t, newTestMux(nil), http.MethodPost, "/api/budgets", tt.body)
+			var svc ledgerv1.LedgerServiceClient
+			if json.Valid([]byte(tt.body)) {
+				svc = newTestService(t)
+			}
+			rec := do(t, newTestMux(svc), http.MethodPost, "/api/budgets", tt.body)
 			assert.Equal(t, http.StatusBadRequest, rec.Code)
 			assert.Equal(t, jsonCT, rec.Header().Get("Content-Type"))
 
@@ -122,7 +131,7 @@ func TestCreateBudgetBadRequest(t *testing.T) {
 
 func TestTransactionsFlow(t *testing.T) {
 	svc := newTestService(t)
-	category := testCategory(t)
+	category := testCategory()
 	mux := newTestMux(svc)
 
 	rec := do(t, mux, http.MethodPost, "/api/budgets", fmt.Sprintf(`{"category":%q,"limit":5000}`, category))
@@ -174,7 +183,7 @@ func TestTransactionsFlow(t *testing.T) {
 
 func TestReportSummary(t *testing.T) {
 	svc := newTestService(t)
-	category := testCategory(t)
+	category := testCategory()
 	mux := newTestMux(svc)
 
 	// уникальная дата, чтобы не попасть на закешированный ранее отчёт
@@ -188,7 +197,7 @@ func TestReportSummary(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.Equal(t, jsonCT, rec.Header().Get("Content-Type"))
 
-	var report ledger.Report
+	var report ReportSummaryResponse
 	require.NoError(t, json.NewDecoder(rec.Body).Decode(&report))
 	assert.Equal(t, day, report.StartDate)
 	assert.Equal(t, day, report.EndDate)
@@ -207,13 +216,12 @@ func TestReportSummaryBadRequest(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var svc ledger.Service
+			var svc ledgerv1.LedgerServiceClient
 			if tt.query != "" {
-				// проверка дат выполняется в сервисе, без БД тест пропускается
+				// Проверка дат выполняется на стороне Ledger.
 				svc = newTestService(t)
 			}
 
-			// случай no params проверяется без сервиса и БД
 			rec := do(t, newTestMux(svc), http.MethodGet,
 				"/api/reports/summary"+tt.query, "")
 
@@ -225,4 +233,54 @@ func TestReportSummaryBadRequest(t *testing.T) {
 			assert.NotEmpty(t, resp["error"])
 		})
 	}
+}
+
+type transactionRPCError struct {
+	ledgerv1.LedgerServiceClient
+	t    *testing.T
+	code codes.Code
+}
+
+func (c transactionRPCError) AddTransaction(ctx context.Context, _ *ledgerv1.CreateTransactionRequest, _ ...grpc.CallOption) (*ledgerv1.Transaction, error) {
+	if _, ok := ctx.Deadline(); !ok {
+		c.t.Error("Ledger request has no deadline")
+	}
+	return nil, status.Error(c.code, "Ledger error")
+}
+
+func TestLedgerStatusMapping(t *testing.T) {
+	for _, tt := range []struct {
+		code codes.Code
+		want int
+	}{
+		{codes.InvalidArgument, http.StatusBadRequest},
+		{codes.FailedPrecondition, http.StatusConflict},
+		{codes.Aborted, http.StatusConflict},
+		{codes.DeadlineExceeded, http.StatusGatewayTimeout},
+		{codes.Canceled, http.StatusGatewayTimeout},
+		{codes.Internal, http.StatusInternalServerError},
+	} {
+		t.Run(tt.code.String(), func(t *testing.T) {
+			mux := newTestMux(transactionRPCError{t: t, code: tt.code})
+			rec := do(t, mux, http.MethodPost, "/api/transactions", `{"amount":100,"category":"food","date":"2026-01-15"}`)
+			assert.Equal(t, tt.want, rec.Code)
+			assert.Equal(t, jsonCT, rec.Header().Get("Content-Type"))
+			if tt.want == http.StatusGatewayTimeout {
+				assert.JSONEq(t, `{"error":"request canceled or timed out"}`, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestBulkImport(t *testing.T) {
+	mux := newTestMux(newTestService(t))
+	category := testCategory()
+	body := fmt.Sprintf(`[{"amount":60,"category":%q,"date":"2026-01-15"},{"amount":-1,"category":%q,"date":"2026-01-15"}]`, category, category)
+	rec := do(t, mux, http.MethodPost, "/api/transactions/bulk", body)
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.JSONEq(t, `{"accepted":1,"rejected":1,"errors":[{"index":1,"error":"amount must be greater than 0!"}]}`, rec.Body.String())
+
+	rec = do(t, mux, http.MethodPost, "/api/transactions/bulk", `[]`)
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.JSONEq(t, `{"accepted":0,"rejected":0,"errors":[]}`, rec.Body.String())
 }

@@ -1,88 +1,81 @@
 # gateway
 
-Простой HTTP-сервис для учёта транзакций и бюджетов (DTO-слой `internal/api`
-поверх сервиса `ledger`).
-
-HTTP-контракты, DTO и формат ошибок не изменились. Gateway не знает про базу данных:
-он получает готовый сервис через фабрику ledger и вызывает его методы.
-Данные хранятся в PostgreSQL, отчёты кешируются в Redis на 30 секунд.
-
-## Инициализация сервиса
-
-Gateway зависит только от интерфейса `ledger.Service` и фабрики `ledger.NewService` —
-он не импортирует `database/sql`, `pgx`, `ledger/internal/...` и репозитории.
-
-Структура:
-
-```
-gateway/
-├── main.go                  # инициализация сервиса, маршруты, запуск HTTP-сервера
-└── internal/api/
-    ├── handler.go           # тип Handler{svc ledger.Service}, NewHandler, HTTP-обработчики
-    ├── routes.go            # RegisterRoutes(mux, h)
-    ├── dto.go               # DTO запросов/ответов и преобразование в доменные модели
-    └── handlers_test.go     # тесты обработчиков через httptest
-```
-
-В обработчиках вызываются методы сервиса (`SetBudget`, `ListBudgets`, `AddTransaction`,
-`ListTransactions`, `GetReportSummary`) с контекстом запроса `r.Context()`.
-
-## Подготовка
-
-1. Запустить PostgreSQL и Redis, применить миграции — см. `../ledger/README.md` (разделы 1–3).
-2. Заполнить `../ledger/.env` (`DATABASE_URL`, `REDIS_ADDR`, `REDIS_DB`, `REDIS_PASSWORD`).
-
-## Запуск
-
-```bash
-cd my_app/gateway
-set -a; source ../ledger/.env; set +a   # переменные подключения к PostgreSQL и Redis
-go run .
-```
-
-Сервис слушает порт **8083**. Остановка: `Ctrl+C`. При старте в логе появится
-`Connected to database`. Если БД недоступна, gateway пишет ошибку и сразу завершается.
+HTTP API для учёта транзакций и бюджетов. Gateway преобразует HTTP-запросы
+в gRPC-вызовы Ledger. Ledger хранит данные в PostgreSQL и кеширует отчёты
+в Redis, если кеш доступен.
 
 ## Запуск через Docker Compose
 
-Команды выполняются из каталога `my_app`. Compose запускает PostgreSQL и
-Gateway на порту `8080`. Gateway использует Ledger как Go-библиотеку.
-
-1. Запустить PostgreSQL командой `docker compose up -d db` и дождаться статуса
-   `healthy` в выводе `docker compose ps db`.
-2. Применить миграции [Goose](../ledger/README.md#2-применить-миграции-goose) с хоста.
-
-   ```bash
-   export DATABASE_URL='postgres://postgres:postgres@localhost:5432/cashapp?sslmode=disable'
-   goose -dir ledger/migrations postgres "$DATABASE_URL" up
-   ```
-
-   Строка `DATABASE_URL` должна соответствовать настройкам PostgreSQL и порту,
-   опубликованному на хосте. Внутри сети Compose Gateway подключается к `db:5432`.
-3. Запустить Gateway командой `docker compose up -d gateway`.
-4. Проверить `/ping` из контейнера и с хоста. Ожидаемый ответ — `pong`.
-
-   ```bash
-   docker compose exec gateway wget -qO- http://127.0.0.1:8080/ping
-   curl -fsS http://localhost:8080/ping
-   ```
-
-Для проверки остальных эндпоинтов используются [примеры cURL](#примеры-curl) с портом `8080`.
-
-### Сборка образов и запуск Gateway через `docker run`
-
-Для отдельного запуска Gateway требуется работающий PostgreSQL с применёнными миграциями.
+Команды выполняются из каталога `my_app`. Для применения миграций используется
+[Goose](../ledger/README.md#2-применить-миграции-goose).
 
 ```bash
-docker build -t cashapp-gateway -f gateway/Dockerfile .
-docker build -t cashapp-ledger ledger
-docker compose stop gateway
-docker run --rm --network cashapp_default -p 8080:8080 \
-  -e 'DATABASE_URL=postgres://postgres:postgres@db:5432/cashapp?sslmode=disable' \
-  cashapp-gateway
+cp .env.example .env
+# При необходимости изменить параметры в .env.
+docker compose up -d --wait db
+make migrate-up
+make compose-up
+curl -fsS http://localhost:8080/ping
+curl -fsS http://localhost:8080/api/transactions
 ```
 
-Для проверки запуска используется команда `curl -fsS http://localhost:8080/ping` в отдельном терминале.
+Compose запускает PostgreSQL, Ledger и Gateway. PostgreSQL и Gateway имеют
+healthcheck. Без Redis Ledger формирует отчёты без кеширования. Для проверки
+из контейнера используется команда
+`docker compose exec gateway wget -qO- http://127.0.0.1:8080/ping`.
+В журнале Gateway появляется `Connected to Ledger at ledger:50051`.
+Для просмотра журналов используется `make logs`, для остановки — `make compose-down`.
+
+| Переменная | Назначение | Значение по умолчанию |
+|---|---|---|
+| `LEDGER_ADDR` | Адрес gRPC-сервера для Gateway | `ledger:50051` в Compose, `localhost:50051` при локальном запуске |
+| `LEDGER_PORT` | Порт Ledger внутри контейнера | `50051`, наружу не публикуется |
+| `GATEWAY_HOST_PORT` | Опубликованный HTTP-порт Gateway | `8080` |
+| `PORT` | Порт HTTP-сервера при локальном запуске Gateway | `8083`, внутри контейнера задан `8080` |
+| `POSTGRES_HOST_PORT` | Опубликованный порт PostgreSQL | `5432` |
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | Настройки PostgreSQL в Compose | `postgres`, `postgres`, `cashapp` |
+| `DATABASE_URL` | DSN для Goose и для локального запуска Ledger | Пример для хоста указан в `.env.example` |
+| `LEDGER_DATABASE_URL` | Переопределение DSN Ledger в Compose | По умолчанию собирается из настроек PostgreSQL с хостом `db:5432` |
+
+После изменения порта или учётных данных PostgreSQL в `.env` необходимо
+обновить `DATABASE_URL` для Goose. При изменении `LEDGER_PORT` в `.env`
+адрес `LEDGER_ADDR` должен указывать на тот же порт.
+
+## Локальный запуск без Compose
+
+С запущенным PostgreSQL и применёнными миграциями запустить Ledger из `my_app`.
+
+```bash
+set -a
+source ledger/.env
+set +a
+go run ./ledger/cmd/ledger-server
+```
+
+В отдельном терминале из `my_app` запустить Gateway.
+
+```bash
+LEDGER_ADDR=localhost:50051 go run ./gateway
+```
+
+Порт Gateway по умолчанию — `8083`. Для проверки стенда Compose в примерах
+ниже используется опубликованный порт `8080` или значение `GATEWAY_HOST_PORT`.
+
+## gRPC-контракт и сборка
+
+Контракт `LedgerService` расположен в [`proto/ledger/v1/ledger.proto`](../proto/ledger/v1/ledger.proto).
+Код генерируется отдельно в `ledger/ledger/v1` и `gateway/ledger/v1`.
+Для генерации требуются `protoc` и два Go-плагина из `PATH`.
+
+```bash
+go install google.golang.org/protobuf/cmd/protoc-gen-go@latest
+go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
+make proto
+make build
+```
+
+`make build` сохраняет два бинаря в `bin/`. Миграции управляются командами
+`make migrate-up` и `make migrate-down`.
 
 ## Эндпоинты
 
@@ -110,7 +103,7 @@ docker run --rm --network cashapp_default -p 8080:8080 \
 
 ## Таймауты запросов
 
-Все API-маршруты используют таймаут **2 секунды**. Значение задаётся константой
+Gateway передаёт в gRPC контекст с таймаутом **2 секунды**. Значение задаётся константой
 `defaultRequestTimeout` в `internal/api/middleware.go`; после изменения нужно
 пересобрать и перезапустить gateway.
 
@@ -203,7 +196,7 @@ curl -i http://localhost:8083/api/budgets
 вычисляются параллельно; результат находится в поле `totals`.
 Некорректные даты или `from > to` дают `400` с описанием ошибки в JSON-поле `error`.
 
-Выполните запрос **дважды подряд** (в пределах 30 секунд):
+При запуске Ledger с Redis для проверки кеша выполняются два запроса в пределах 30 секунд.
 
 ```bash
 curl -i "http://localhost:8083/api/reports/summary?from=2026-10-01&to=2026-10-31"
@@ -216,14 +209,12 @@ curl -i "http://localhost:8083/api/reports/summary?from=2026-10-01&to=2026-10-31
 {"from":"2026-10-01","to":"2026-10-31","totals":{"electronics":60000,"food":3000,"profit":50,"travel":4000}}
 ```
 
-В логе gateway видно, откуда взят результат:
+В журнале Ledger видны обращения к кешу.
 
 ```
 cache miss: report:summary:2026-10-01:2026-10-31
 cache set: report:summary:2026-10-01:2026-10-31 TTL 30s
-GET /api/reports/summary 3.1ms
 cache hit: report:summary:2026-10-01:2026-10-31
-GET /api/reports/summary 450µs
 ```
 
 Через 30 секунд ключ истекает, и следующий запрос снова будет `cache miss`.
@@ -236,11 +227,11 @@ docker exec -it cashcraft-redis redis-cli TTL report:summary:2026-10-01:2026-10-
 ### Проверка, что данные лежат в PostgreSQL
 
 ```bash
-docker exec -it cashapp-db psql -U postgres -d cashapp -c "SELECT * FROM budgets;"
-docker exec -it cashapp-db psql -U postgres -d cashapp -c "SELECT * FROM expenses ORDER BY id;"
+docker compose exec db psql -U postgres -d cashapp -c 'SELECT * FROM budgets;'
+docker compose exec db psql -U postgres -d cashapp -c 'SELECT * FROM expenses ORDER BY id;'
 ```
 
-После перезапуска gateway (`Ctrl+C`, `go run .`) `GET /api/budgets` и
+После `docker compose restart gateway` запросы `GET /api/budgets` и
 `GET /api/transactions` возвращают те же записи.
 
 ### Пример ошибки: превышение бюджета
@@ -274,35 +265,30 @@ curl -i -X POST http://localhost:8083/api/transactions \
 
 ## Тесты
 
-Интеграционные тесты HTTP-обработчиков лежат в `internal/api/handlers_test.go`.
-Они получают сервис через `ledger.NewService`, собирают роутер через
-`RegisterRoutes(mux, NewHandler(svc))` и отправляют запросы с помощью
-`httptest.NewRequest` + `httptest.NewRecorder` (настоящий порт не нужен).
-Проверяются коды ответов (201, 200, 400, 409), JSON-тело и заголовок `Content-Type`.
-Сценарии, которые пишут данные, требуют запущенного PostgreSQL и загруженного `../ledger/.env`
-(без БД они пропускаются). Проверки формата и порядка дат отчёта также требуют сервиса и БД;
-проверка отсутствующих параметров выполняется без них.
+Из `my_app` запускаются тесты обоих Go-модулей.
 
 ```bash
-cd my_app/gateway
-go mod tidy          # один раз, подтянуть testify
-go test -v ./...     # подробный вывод, видны подтесты ok / exceeded / bad_json
+make test
+go test -race ./gateway/... ./ledger/...
 ```
+
+HTTP-тесты в `internal/api/handlers_test.go` используют `httptest`.
+Для сценариев с настоящим gRPC-сервером задаётся `LEDGER_TEST_ADDR`, например
+`LEDGER_TEST_ADDR=localhost:50051 make test` после локального запуска Ledger.
+Интеграционные сценарии записывают данные в PostgreSQL под отдельными категориями,
+поэтому для них используется тестовая база.
 
 ### Покрытие
 
 ```bash
-go test ./... -cover -coverprofile=cover.out
+go test ./gateway/... -cover -coverprofile=cover.out
 go tool cover -html=cover.out -o cover.html   # открыть cover.html в браузере
 ```
-
-**Покрытие тестами пакета `internal/api` ~66%.**
 
 Общий отчёт по обоим модулям можно получить из `my_app`
 (там `go.work`, поэтому `./...` из этой папки не работает — пути указываются явно):
 
 ```bash
-cd my_app
 go test ./ledger/... ./gateway/... -coverprofile=cover.out
 go tool cover -html=cover.out -o cover.html
 ```

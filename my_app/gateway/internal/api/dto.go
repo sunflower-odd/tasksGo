@@ -1,8 +1,9 @@
 package api
 
 import (
-	"ledger"
 	"time"
+
+	ledgerv1 "gateway/ledger/v1"
 )
 
 type CreateTransactionRequest struct {
@@ -13,7 +14,7 @@ type CreateTransactionRequest struct {
 }
 
 type TransactionResponse struct {
-	ID          int     `json:"id"`
+	ID          int64   `json:"id"`
 	Amount      float64 `json:"amount"`
 	Category    string  `json:"category"`
 	Description string  `json:"description"`
@@ -31,37 +32,42 @@ type BudgetResponse struct {
 	Period   string  `json:"period"`
 }
 
-func (req CreateTransactionRequest) TransactionToDomain() (ledger.Transaction, error) {
-	return ledger.Transaction{
-		Amount:      req.Amount,
-		Category:    req.Category,
-		Description: req.Description,
-		Date:        req.Date,
-	}, nil
+type ReportSummaryResponse struct {
+	StartDate string             `json:"from"`
+	EndDate   string             `json:"to"`
+	Totals    map[string]float64 `json:"totals"`
 }
 
-func TransactionFromDomain(tx ledger.Transaction) TransactionResponse {
+type ImportSummaryResponse struct {
+	Accepted int64                 `json:"accepted"`
+	Rejected int64                 `json:"rejected"`
+	Errors   []ImportErrorResponse `json:"errors"`
+}
+
+type ImportErrorResponse struct {
+	Index int64  `json:"index"`
+	Error string `json:"error"`
+}
+
+func (req CreateTransactionRequest) toProto() *ledgerv1.CreateTransactionRequest {
+	return &ledgerv1.CreateTransactionRequest{
+		Amount: req.Amount, Category: req.Category, Description: req.Description, Date: req.Date,
+	}
+}
+
+func transactionFromProto(tx *ledgerv1.Transaction) TransactionResponse {
 	return TransactionResponse{
-		ID:          tx.ID,
-		Amount:      tx.Amount,
-		Category:    tx.Category,
-		Description: tx.Description,
-		Date:        tx.Date,
+		ID: tx.GetId(), Amount: tx.GetAmount(), Category: tx.GetCategory(),
+		Description: tx.GetDescription(), Date: tx.GetDate(),
 	}
 }
 
-func (req CreateBudgetRequest) BudgetToDomain() (ledger.Budget, error) {
-	return ledger.Budget{
-		Category: req.Category,
-		Limit:    req.Limit,
-		Period:   time.Now().Format("2006/01"),
-	}, nil
+func (req CreateBudgetRequest) toProto() *ledgerv1.CreateBudgetRequest {
+	return &ledgerv1.CreateBudgetRequest{
+		Category: req.Category, Limit: req.Limit, Period: time.Now().Format("2006/01"),
+	}
 }
 
-func BudgetFromDomain(b ledger.Budget) BudgetResponse {
-	return BudgetResponse{
-		Category: b.Category,
-		Limit:    b.Limit,
-		Period:   b.Period,
-	}
+func budgetFromProto(b *ledgerv1.Budget) BudgetResponse {
+	return BudgetResponse{Category: b.GetCategory(), Limit: b.GetLimit(), Period: b.GetPeriod()}
 }
