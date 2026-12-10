@@ -12,10 +12,11 @@ Gateway предоставляет HTTP API для CashApp. [Запуск и р�
 `/ping`, регистрация и вход доступны без JWT. Остальные маршруты требуют заголовок
 `Authorization: Bearer <JWT>`. В примерах `BASE_URL` — адрес Gateway, а `TOKEN` —
 значение `access_token`. Для получения токена через `curl` используется `jq`.
+Ниже приведены примеры команд для macOS (Bash).
 
 ```bash
 BASE_URL=http://127.0.0.1:8080
-CREDENTIALS='{"username":"cashapp_demo","password":"<свой пароль>"}'
+CREDENTIALS='{"username":"cashapp_demo","password":"<пароль пользователя>"}'
 
 curl -fsS "$BASE_URL/api/auth/register" \
   -H 'Content-Type: application/json' \
@@ -26,8 +27,9 @@ TOKEN=$(curl -fsS "$BASE_URL/api/auth/login" \
   -d "$CREDENTIALS" | jq -er .access_token)
 ```
 
-Регистрация выполняется один раз. Пароль должен содержать от 12 до 72 байт.
-Пример защищённого запроса:
+Регистрация выполняется один раз. Имя пользователя содержит от 3 до 32 строчных
+латинских букв, цифр или знаков подчёркивания. Пароль содержит от 12 до 72 байт.
+С полученным токеном можно запросить список транзакций.
 
 ```bash
 curl -fsS "$BASE_URL/api/transactions" -H "Authorization: Bearer $TOKEN"
@@ -40,8 +42,8 @@ curl -fsS "$BASE_URL/api/transactions" -H "Authorization: Bearer $TOKEN"
 | Запрос | Назначение | Пример тела запроса | Пример ответа |
 |---|---|---|---|
 | `GET /ping` | Проверить доступность Gateway. | — | `200 OK` · `pong` |
-| `POST /api/auth/register` | Создать аккаунт. | `{"username":"cashapp_demo","password":"<свой пароль>"}` | `201 Created` · `{"id":2,"username":"cashapp_demo"}` |
-| `POST /api/auth/login` | Получить JWT. | `{"username":"cashapp_demo","password":"<свой пароль>"}` | `200 OK` · `{"access_token":"<JWT>","token_type":"Bearer","expires_in":3600}` |
+| `POST /api/auth/register` | Создать аккаунт. | `{"username":"cashapp_demo","password":"<пароль пользователя>"}` | `201 Created` · `{"id":2,"username":"cashapp_demo"}` |
+| `POST /api/auth/login` | Получить JWT. | `{"username":"cashapp_demo","password":"<пароль пользователя>"}` | `200 OK` · `{"access_token":"<JWT>","token_type":"Bearer","expires_in":3600}` |
 | `POST /api/budgets` | Установить или заменить лимит категории. | `{"category":"food","limit":5000}` | `201 Created` · `{"category":"food","limit":5000,"period":"2026/10"}` |
 | `GET /api/budgets` | Получить бюджеты пользователя. | — | `200 OK` · `[{"category":"food","limit":5000,"period":""}]` |
 | `POST /api/transactions` | Записать трату. | `{"date":"2026-10-10","category":"food","amount":3000,"description":"Обед"}` | `201 Created` · `{"id":10,"date":"2026-10-10","category":"food","amount":3000,"description":"Обед"}` |
