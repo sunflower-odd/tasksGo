@@ -108,13 +108,13 @@ func (c *BudgetCache) GetBudgets(ctx context.Context, ownerID int64) ([]domain.B
 	return cached, true
 }
 
-func (c *ReportCache) Get(ctx context.Context, ownerID int64, from, to string) (domain.Report, bool) {
+func (c *ReportCache) Get(ctx context.Context, ownerID, version int64, from, to string) (domain.Report, bool) {
 	if c == nil || c.client == nil {
 		fmt.Println("cache: Redis is not initialized, get data from db")
 		return domain.Report{}, false
 	}
 
-	cacheKey := reportKeyPrefix(ownerID) + from + ":" + to
+	cacheKey := reportKey(ownerID, version, from, to)
 
 	cacheCtx, cancel := context.WithTimeout(ctx, redisTimeout)
 	defer cancel()
@@ -143,13 +143,13 @@ func (c *ReportCache) Get(ctx context.Context, ownerID int64, from, to string) (
 	return cached, true
 }
 
-func (c *ReportCache) Set(ctx context.Context, ownerID int64, report domain.Report) {
+func (c *ReportCache) Set(ctx context.Context, ownerID, version int64, report domain.Report) {
 	if c == nil || c.client == nil {
 		fmt.Println("cache: Redis is not initialized, skip cache write")
 		return
 	}
 
-	cacheKey := reportKeyPrefix(ownerID) + report.StartDate + ":" + report.EndDate
+	cacheKey := reportKey(ownerID, version, report.StartDate, report.EndDate)
 	data, err := json.Marshal(report)
 	if err != nil {
 		fmt.Println("cache: could not serialize report:", err)
@@ -164,35 +164,8 @@ func (c *ReportCache) Set(ctx context.Context, ownerID int64, report domain.Repo
 	fmt.Println("cache set:", cacheKey, "TTL", reportCacheTTL)
 }
 
-func (c *ReportCache) DeleteReports(ctx context.Context, ownerID int64) {
-	if c == nil || c.client == nil {
-		return
-	}
-	cacheCtx, cancel := context.WithTimeout(ctx, redisTimeout)
-	defer cancel()
-	pattern := reportKeyPrefix(ownerID) + "*"
-	var cursor uint64
-	for {
-		keys, next, err := c.client.Scan(cacheCtx, cursor, pattern, 100).Result()
-		if err != nil {
-			fmt.Printf("cache: could not find reports for owner %d: %v\n", ownerID, err)
-			return
-		}
-		if len(keys) > 0 {
-			if err := c.client.Del(cacheCtx, keys...).Err(); err != nil {
-				fmt.Printf("cache: could not delete reports for owner %d: %v\n", ownerID, err)
-				return
-			}
-		}
-		if next == 0 {
-			return
-		}
-		cursor = next
-	}
-}
-
-func reportKeyPrefix(ownerID int64) string {
-	return fmt.Sprintf("report:summary:owner:%d:", ownerID)
+func reportKey(ownerID, version int64, from, to string) string {
+	return fmt.Sprintf("report:summary:v1:owner:%d:v%d:%s:%s", ownerID, version, from, to)
 }
 
 func (c *BudgetCache) SetBudgets(ctx context.Context, ownerID int64, budgets []domain.Budget) {

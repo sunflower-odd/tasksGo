@@ -65,9 +65,9 @@ func (r *ExpenseRepo) SumByCategory(ctx context.Context, ownerID int64, category
 	return total, nil
 }
 
-func (r *ExpenseRepo) TotalsByCategory(ctx context.Context, ownerID int64, from, to string) (map[string]float64, error) {
+func totalsByCategory(ctx context.Context, db rowsQuerier, ownerID int64, from, to string) (map[string]float64, error) {
 	totals := make(map[string]float64)
-	rows, err := r.db.QueryContext(ctx,
+	rows, err := db.QueryContext(ctx,
 		"SELECT category, SUM(amount) FROM expenses WHERE owner_id=$1 AND date>=$2 AND date<=$3 GROUP BY category ORDER BY category", ownerID, from, to,
 	)
 

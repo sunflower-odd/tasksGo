@@ -31,10 +31,13 @@ func (r *BudgetRepo) GetByCategory(ctx context.Context, ownerID int64, category 
 }
 
 func (r *BudgetRepo) List(ctx context.Context, ownerID int64) ([]domain.Budget, error) {
+	return listBudgets(ctx, r.db, ownerID)
+}
 
+func listBudgets(ctx context.Context, db rowsQuerier, ownerID int64) ([]domain.Budget, error) {
 	result := []domain.Budget{}
 
-	rows, err := r.db.QueryContext(ctx, "SELECT category, limit_amount FROM budgets WHERE owner_id=$1 ORDER BY category", ownerID)
+	rows, err := db.QueryContext(ctx, "SELECT category, limit_amount FROM budgets WHERE owner_id=$1 ORDER BY category", ownerID)
 	if err != nil {
 		return nil, fmt.Errorf("list budgets: %w", err)
 	}

@@ -17,7 +17,6 @@ type ExpenseRepository interface {
 	List(ctx context.Context, ownerID int64) ([]Transaction, error)
 	Add(ctx context.Context, ownerID int64, tx Transaction) (int, error)
 	SumByCategory(ctx context.Context, ownerID int64, category string) (float64, error)
-	TotalsByCategory(ctx context.Context, ownerID int64, from, to string) (map[string]float64, error)
 }
 
 func (tx Transaction) Validate() error {

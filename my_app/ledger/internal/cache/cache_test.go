@@ -35,46 +35,42 @@ func checkCacheTTL(t *testing.T, ctx context.Context, client *redis.Client, key 
 	require.LessOrEqual(t, ttl, 30*time.Second)
 }
 
-func TestReportCacheRoundTripTTLAndOwnerDeletion(t *testing.T) {
+func TestReportCacheRoundTripTTLAndVersionIsolation(t *testing.T) {
 	client, ctx := redisForTest(t)
 	reports := NewReportCache(client)
 	firstOwner := time.Now().UnixNano()
 	secondOwner := firstOwner + 1
-	t.Cleanup(func() {
-		reports.DeleteReports(context.Background(), firstOwner)
-		reports.DeleteReports(context.Background(), secondOwner)
-	})
+	const version int64 = 7
 
 	first := domain.Report{StartDate: "2026-10-01", EndDate: "2026-10-31", Totals: map[string]float64{"food": 60}, TotalExpenses: 60, Categories: map[string]domain.CategoryBudget{"food": {}}}
 	otherPeriod := domain.Report{StartDate: "2026-10-01", EndDate: "2026-12-31", Totals: map[string]float64{"food": 70}, TotalExpenses: 70, Categories: map[string]domain.CategoryBudget{"food": {}}}
 	second := domain.Report{StartDate: first.StartDate, EndDate: first.EndDate, Totals: map[string]float64{"food": 90}, TotalExpenses: 90, Categories: map[string]domain.CategoryBudget{"food": {}}}
-	legacyKey := reportKeyPrefix(firstOwner) + first.StartDate + ":" + first.EndDate
-	require.NoError(t, client.Set(ctx, legacyKey, `{"from":"2026-10-01","to":"2026-10-31","totals":{"food":60}}`, reportCacheTTL).Err())
-	_, found := reports.Get(ctx, firstOwner, first.StartDate, first.EndDate)
+	legacyKey := fmt.Sprintf("report:summary:owner:%d:%s:%s", firstOwner, first.StartDate, first.EndDate)
+	require.NoError(t, client.Set(ctx, legacyKey, `{"totals":{"food":60},"categories":{"food":{}}}`, reportCacheTTL).Err())
+	_, found := reports.Get(ctx, firstOwner, version, first.StartDate, first.EndDate)
 	require.False(t, found)
 
-	reports.Set(ctx, firstOwner, first)
-	reports.Set(ctx, firstOwner, otherPeriod)
-	reports.Set(ctx, secondOwner, second)
+	reports.Set(ctx, firstOwner, version, first)
+	reports.Set(ctx, firstOwner, version, otherPeriod)
+	reports.Set(ctx, secondOwner, version, second)
 	for _, entry := range []struct {
 		ownerID int64
 		report  domain.Report
 	}{{firstOwner, first}, {firstOwner, otherPeriod}, {secondOwner, second}} {
-		got, found := reports.Get(ctx, entry.ownerID, entry.report.StartDate, entry.report.EndDate)
+		got, found := reports.Get(ctx, entry.ownerID, version, entry.report.StartDate, entry.report.EndDate)
 		require.True(t, found)
 		require.Equal(t, entry.report, got)
-		key := fmt.Sprintf("report:summary:owner:%d:%s:%s", entry.ownerID, entry.report.StartDate, entry.report.EndDate)
+		key := fmt.Sprintf("report:summary:v1:owner:%d:v%d:%s:%s", entry.ownerID, version, entry.report.StartDate, entry.report.EndDate)
 		checkCacheTTL(t, ctx, client, key)
 	}
 
-	reports.DeleteReports(ctx, firstOwner)
-	_, found = reports.Get(ctx, firstOwner, first.StartDate, first.EndDate)
+	_, found = reports.Get(ctx, firstOwner, version+1, first.StartDate, first.EndDate)
 	require.False(t, found)
-	_, found = reports.Get(ctx, firstOwner, otherPeriod.StartDate, otherPeriod.EndDate)
+	_, found = reports.Get(ctx, firstOwner, version+1, otherPeriod.StartDate, otherPeriod.EndDate)
 	require.False(t, found)
-	got, found := reports.Get(ctx, secondOwner, second.StartDate, second.EndDate)
+	got, found := reports.Get(ctx, firstOwner, version, first.StartDate, first.EndDate)
 	require.True(t, found)
-	require.Equal(t, second, got)
+	require.Equal(t, first, got)
 }
 
 func TestBudgetCacheRoundTripTTLAndOwnerDeletion(t *testing.T) {

@@ -17,61 +17,59 @@ import (
 
 const reportTestOwnerID int64 = 17
 
-type reportExpenses struct {
-	domain.ExpenseRepository
-	totals func(context.Context, int64, string, string) (map[string]float64, error)
-}
-
-func (r reportExpenses) TotalsByCategory(ctx context.Context, ownerID int64, from, to string) (map[string]float64, error) {
-	return r.totals(ctx, ownerID, from, to)
-}
-
-type reportBudgets struct {
-	domain.BudgetRepository
+type reportRepoStub struct {
+	version int64
+	totals  func(context.Context, int64, string, string) (map[string]float64, error)
 	budgets []domain.Budget
 }
 
-func (r reportBudgets) List(context.Context, int64) ([]domain.Budget, error) {
-	return r.budgets, nil
+func (r reportRepoStub) Version(context.Context, int64) (int64, error) {
+	return r.version, nil
+}
+
+func (r reportRepoStub) Snapshot(ctx context.Context, ownerID int64, from, to string) (domain.ReportSnapshot, error) {
+	totals, err := r.totals(ctx, ownerID, from, to)
+	return domain.ReportSnapshot{Version: r.version, Totals: totals, Budgets: r.budgets}, err
 }
 
 type reportCacheStub struct {
-	domain.ReportCache
-	get func(context.Context, int64, string, string) (domain.Report, bool)
-	set func(context.Context, int64, domain.Report)
+	get func(context.Context, int64, int64, string, string) (domain.Report, bool)
+	set func(context.Context, int64, int64, domain.Report)
 }
 
-func (c reportCacheStub) Get(ctx context.Context, ownerID int64, from, to string) (domain.Report, bool) {
-	return c.get(ctx, ownerID, from, to)
+func (c reportCacheStub) Get(ctx context.Context, ownerID, version int64, from, to string) (domain.Report, bool) {
+	return c.get(ctx, ownerID, version, from, to)
 }
 
-func (c reportCacheStub) Set(ctx context.Context, ownerID int64, report domain.Report) {
-	c.set(ctx, ownerID, report)
+func (c reportCacheStub) Set(ctx context.Context, ownerID, version int64, report domain.Report) {
+	c.set(ctx, ownerID, version, report)
 }
 
-func TestReportCacheHitSkipsRepository(t *testing.T) {
+func TestReportCacheHitSkipsSnapshot(t *testing.T) {
 	ctx := t.Context()
 	want := domain.Report{StartDate: "2026-10-01", EndDate: "2026-10-31", Totals: map[string]float64{"food": 60}}
 	reports := reportCacheStub{
-		get: func(received context.Context, ownerID int64, from, to string) (domain.Report, bool) {
+		get: func(received context.Context, ownerID, version int64, from, to string) (domain.Report, bool) {
 			require.True(t, received == ctx, "expected the request context")
 			require.Equal(t, reportTestOwnerID, ownerID)
+			require.Equal(t, int64(7), version)
 			require.Equal(t, want.StartDate, from)
 			require.Equal(t, want.EndDate, to)
 			return want, true
 		},
-		set: func(context.Context, int64, domain.Report) {
+		set: func(context.Context, int64, int64, domain.Report) {
 			t.Error("cache hit should not write to Redis")
 		},
 	}
-	repo := reportExpenses{
+	repo := reportRepoStub{
+		version: 7,
 		totals: func(context.Context, int64, string, string) (map[string]float64, error) {
-			t.Error("cache hit should not query PostgreSQL")
+			t.Error("cache hit should not load a report snapshot")
 			return nil, nil
 		},
 	}
 
-	got, err := New(nil, repo, reports, nil).GetReportSummary(ctx, reportTestOwnerID, want.StartDate, want.EndDate)
+	got, err := New(nil, nil, repo, reports, nil).GetReportSummary(ctx, reportTestOwnerID, want.StartDate, want.EndDate)
 	require.NoError(t, err)
 	require.Equal(t, want, got)
 }
@@ -89,17 +87,19 @@ func TestReportCacheMissLoadsAndStoresReport(t *testing.T) {
 	reads := 0
 	writes := 0
 	reports := reportCacheStub{
-		get: func(context.Context, int64, string, string) (domain.Report, bool) {
+		get: func(context.Context, int64, int64, string, string) (domain.Report, bool) {
 			return domain.Report{}, false
 		},
-		set: func(received context.Context, ownerID int64, report domain.Report) {
+		set: func(received context.Context, ownerID, version int64, report domain.Report) {
 			writes++
 			require.True(t, received == ctx, "expected the request context")
 			require.Equal(t, reportTestOwnerID, ownerID)
+			require.Equal(t, int64(7), version)
 			require.Equal(t, want, report)
 		},
 	}
-	repo := reportExpenses{
+	repo := reportRepoStub{
+		version: 7,
 		totals: func(received context.Context, ownerID int64, from, to string) (map[string]float64, error) {
 			reads++
 			require.True(t, received == ctx, "expected the request context")
@@ -110,8 +110,8 @@ func TestReportCacheMissLoadsAndStoresReport(t *testing.T) {
 		},
 	}
 
-	budgets := reportBudgets{budgets: []domain.Budget{{Category: "food", Limit: limit}}}
-	got, err := New(budgets, repo, reports, nil).GetReportSummary(ctx, reportTestOwnerID, want.StartDate, want.EndDate)
+	repo.budgets = []domain.Budget{{Category: "food", Limit: limit}}
+	got, err := New(nil, nil, repo, reports, nil).GetReportSummary(ctx, reportTestOwnerID, want.StartDate, want.EndDate)
 	require.NoError(t, err)
 	require.Equal(t, want, got)
 	require.Equal(t, 1, reads)
@@ -127,7 +127,7 @@ func TestReportFallsBackWhenRedisIsUnavailable(t *testing.T) {
 		TotalExpenses: 90, Categories: map[string]domain.CategoryBudget{"food": {}},
 	}
 	reads := 0
-	repo := reportExpenses{
+	repo := reportRepoStub{
 		totals: func(received context.Context, _ int64, _, _ string) (map[string]float64, error) {
 			reads++
 			require.True(t, received == ctx, "expected the request context")
@@ -135,7 +135,7 @@ func TestReportFallsBackWhenRedisIsUnavailable(t *testing.T) {
 		},
 	}
 
-	svc := New(reportBudgets{}, repo, rediscache.NewReportCache(client), nil)
+	svc := New(nil, nil, repo, rediscache.NewReportCache(client), nil)
 	got, err := svc.GetReportSummary(ctx, reportTestOwnerID, want.StartDate, want.EndDate)
 	require.NoError(t, err)
 	require.Equal(t, want, got)
@@ -147,12 +147,12 @@ func TestReportWithoutCacheUsesRepository(t *testing.T) {
 		StartDate: "2026-10-01", EndDate: "2026-10-31", Totals: map[string]float64{"food": 125.5},
 		TotalExpenses: 125.5, Categories: map[string]domain.CategoryBudget{"food": {}},
 	}
-	repo := reportExpenses{
+	repo := reportRepoStub{
 		totals: func(context.Context, int64, string, string) (map[string]float64, error) {
 			return want.Totals, nil
 		},
 	}
-	got, err := New(reportBudgets{}, repo, nil, nil).GetReportSummary(t.Context(), reportTestOwnerID, want.StartDate, want.EndDate)
+	got, err := New(nil, nil, repo, nil, nil).GetReportSummary(t.Context(), reportTestOwnerID, want.StartDate, want.EndDate)
 	require.NoError(t, err)
 	require.Equal(t, want, got)
 }
@@ -160,13 +160,13 @@ func TestReportWithoutCacheUsesRepository(t *testing.T) {
 func TestReportReturnsCancellation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	repo := reportExpenses{
+	repo := reportRepoStub{
 		totals: func(ctx context.Context, _ int64, _, _ string) (map[string]float64, error) {
 			cancel()
 			return nil, ctx.Err()
 		},
 	}
-	_, err := New(nil, repo, nil, nil).GetReportSummary(ctx, reportTestOwnerID, "2026-10-01", "2026-10-31")
+	_, err := New(nil, nil, repo, nil, nil).GetReportSummary(ctx, reportTestOwnerID, "2026-10-01", "2026-10-31")
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected cancellation, got %v", err)
 	}
@@ -174,24 +174,24 @@ func TestReportReturnsCancellation(t *testing.T) {
 
 func TestReportReturnsRepositoryError(t *testing.T) {
 	want := errors.New("database unavailable")
-	repo := reportExpenses{
+	repo := reportRepoStub{
 		totals: func(context.Context, int64, string, string) (map[string]float64, error) {
 			return nil, want
 		},
 	}
-	_, err := New(nil, repo, nil, nil).GetReportSummary(context.Background(), reportTestOwnerID, "2026-10-01", "2026-10-31")
+	_, err := New(nil, nil, repo, nil, nil).GetReportSummary(context.Background(), reportTestOwnerID, "2026-10-01", "2026-10-31")
 	if !errors.Is(err, want) {
 		t.Fatalf("expected repository error, got %v", err)
 	}
 }
 
 func TestReportWithoutCategories(t *testing.T) {
-	repo := reportExpenses{
+	repo := reportRepoStub{
 		totals: func(context.Context, int64, string, string) (map[string]float64, error) {
 			return map[string]float64{}, nil
 		},
 	}
-	report, err := New(reportBudgets{}, repo, nil, nil).GetReportSummary(t.Context(), reportTestOwnerID, "2026-10-01", "2026-10-31")
+	report, err := New(nil, nil, repo, nil, nil).GetReportSummary(t.Context(), reportTestOwnerID, "2026-10-01", "2026-10-31")
 	require.NoError(t, err)
 	require.Equal(t, map[string]float64{}, report.Totals)
 	require.Equal(t, map[string]domain.CategoryBudget{}, report.Categories)
@@ -215,7 +215,7 @@ func TestReportHeartbeatStops(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			release := make(chan struct{})
-			repo := reportExpenses{
+			repo := reportRepoStub{
 				totals: func(ctx context.Context, _ int64, _, _ string) (map[string]float64, error) {
 					select {
 					case <-release:
@@ -227,7 +227,7 @@ func TestReportHeartbeatStops(t *testing.T) {
 			}
 			finished := make(chan error, 1)
 			go func() {
-				_, err := New(reportBudgets{}, repo, nil, nil).GetReportSummary(ctx, reportTestOwnerID, "2026-10-01", "2026-10-31")
+				_, err := New(nil, nil, repo, nil, nil).GetReportSummary(ctx, reportTestOwnerID, "2026-10-01", "2026-10-31")
 				finished <- err
 			}()
 			select {

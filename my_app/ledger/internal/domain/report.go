@@ -20,8 +20,18 @@ type CategoryBudget struct {
 
 var ErrInvalidPeriod = errors.New("invalid report period")
 
+type ReportSnapshot struct {
+	Version int64
+	Totals  map[string]float64
+	Budgets []Budget
+}
+
+type ReportRepository interface {
+	Version(ctx context.Context, ownerID int64) (int64, error)
+	Snapshot(ctx context.Context, ownerID int64, from, to string) (ReportSnapshot, error)
+}
+
 type ReportCache interface {
-	Get(ctx context.Context, ownerID int64, from, to string) (Report, bool)
-	Set(ctx context.Context, ownerID int64, report Report)
-	DeleteReports(ctx context.Context, ownerID int64)
+	Get(ctx context.Context, ownerID, version int64, from, to string) (Report, bool)
+	Set(ctx context.Context, ownerID, version int64, report Report)
 }

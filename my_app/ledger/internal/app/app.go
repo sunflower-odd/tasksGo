@@ -29,7 +29,7 @@ func New(ctx context.Context) (service.FinanceService, func() error, error) {
 
 	budgetRepo := pg.NewBudgetRepo(conn)
 	expenseRepo := pg.NewExpenseRepo(conn)
-	svc := service.New(budgetRepo, expenseRepo, reportCache, budgetCache)
+	svc := service.New(budgetRepo, expenseRepo, pg.NewReportRepo(conn), reportCache, budgetCache)
 	closeFn := func() error {
 		dbErr := conn.Close()
 		var redisErr error

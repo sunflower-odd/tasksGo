@@ -31,25 +31,15 @@ type FinanceService interface {
 type financeService struct {
 	budgets      domain.BudgetRepository
 	expenses     domain.ExpenseRepository
+	reports      domain.ReportRepository
 	cacheReports domain.ReportCache
 	cacheBudgets domain.BudgetCache
-	reportLocks  [64]sync.RWMutex
 }
 
-func New(budgets domain.BudgetRepository, expenses domain.ExpenseRepository, reportCache domain.ReportCache, budgetsCache domain.BudgetCache) FinanceService {
-	return &financeService{budgets: budgets, expenses: expenses, cacheReports: reportCache, cacheBudgets: budgetsCache}
-}
-
-func (s *financeService) reportCacheLock(ownerID int64) *sync.RWMutex {
-	return &s.reportLocks[uint64(ownerID)%uint64(len(s.reportLocks))]
-}
-
-func (s *financeService) invalidateReports(ctx context.Context, ownerID int64) {
-	if s.cacheReports != nil {
-		lock := s.reportCacheLock(ownerID)
-		lock.Lock()
-		defer lock.Unlock()
-		s.cacheReports.DeleteReports(context.WithoutCancel(ctx), ownerID)
+func New(budgets domain.BudgetRepository, expenses domain.ExpenseRepository, reports domain.ReportRepository, reportCache domain.ReportCache, budgetsCache domain.BudgetCache) FinanceService {
+	return &financeService{
+		budgets: budgets, expenses: expenses, reports: reports,
+		cacheReports: reportCache, cacheBudgets: budgetsCache,
 	}
 }
 
@@ -72,10 +62,11 @@ func (s *financeService) GetReportSummary(ctx context.Context, ownerID int64, fr
 		return domain.Report{}, err
 	}
 	if s.cacheReports != nil {
-		lock := s.reportCacheLock(ownerID)
-		lock.RLock()
-		defer lock.RUnlock()
-		if report, found := s.cacheReports.Get(ctx, ownerID, from, to); found {
+		version, err := s.reports.Version(ctx, ownerID)
+		if err != nil {
+			return domain.Report{}, err
+		}
+		if report, found := s.cacheReports.Get(ctx, ownerID, version, from, to); found {
 			if err := ctx.Err(); err != nil {
 				return domain.Report{}, err
 			}
@@ -114,7 +105,7 @@ func (s *financeService) GetReportSummary(ctx context.Context, ownerID int64, fr
 		<-heartbeatDone
 	}()
 
-	totals, err := s.expenses.TotalsByCategory(ctx, ownerID, from, to)
+	snapshot, err := s.reports.Snapshot(ctx, ownerID, from, to)
 	if err := ctx.Err(); err != nil {
 		return domain.Report{}, err
 	}
@@ -122,22 +113,18 @@ func (s *financeService) GetReportSummary(ctx context.Context, ownerID int64, fr
 		return domain.Report{}, err
 	}
 
-	budgets, err := s.budgets.List(ctx, ownerID)
-	if err != nil {
-		return domain.Report{}, err
-	}
-	limits := make(map[string]float64, len(budgets))
-	for _, budget := range budgets {
+	limits := make(map[string]float64, len(snapshot.Budgets))
+	for _, budget := range snapshot.Budgets {
 		limits[budget.Category] = budget.Limit
 	}
 
 	report := domain.Report{
 		StartDate:  from,
 		EndDate:    to,
-		Totals:     totals,
-		Categories: make(map[string]domain.CategoryBudget, len(totals)),
+		Totals:     snapshot.Totals,
+		Categories: make(map[string]domain.CategoryBudget, len(snapshot.Totals)),
 	}
-	for category, amount := range totals {
+	for category, amount := range snapshot.Totals {
 		report.TotalExpenses += amount
 		details := domain.CategoryBudget{}
 		if limit, found := limits[category]; found {
@@ -148,7 +135,7 @@ func (s *financeService) GetReportSummary(ctx context.Context, ownerID int64, fr
 	}
 	report.TotalExpenses = math.Round(report.TotalExpenses*100) / 100
 	if s.cacheReports != nil {
-		s.cacheReports.Set(ctx, ownerID, report)
+		s.cacheReports.Set(ctx, ownerID, snapshot.Version, report)
 	}
 	if err := ctx.Err(); err != nil {
 		return domain.Report{}, err
@@ -166,7 +153,6 @@ func (s *financeService) SetBudget(ctx context.Context, ownerID int64, b domain.
 	if s.cacheBudgets != nil {
 		s.cacheBudgets.DeleteBudgets(context.WithoutCancel(ctx), ownerID)
 	}
-	s.invalidateReports(ctx, ownerID)
 	return nil
 }
 
@@ -317,7 +303,6 @@ func (s *financeService) AddTransaction(ctx context.Context, ownerID int64, tx d
 	if err != nil {
 		return domain.Transaction{}, err
 	}
-	s.invalidateReports(ctx, ownerID)
 	tx.ID = id
 	return tx, nil
 }
