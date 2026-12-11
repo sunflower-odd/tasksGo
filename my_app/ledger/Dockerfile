@@ -11,6 +11,6 @@ FROM alpine:3.24 AS runner
 
 WORKDIR /app
 COPY --from=builder /tmp/ledger ./ledger
-EXPOSE 50051
+EXPOSE 50051 9091
 
 ENTRYPOINT ["/app/ledger"]

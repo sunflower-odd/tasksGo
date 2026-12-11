@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"strconv"
 	"time"
@@ -49,38 +50,36 @@ func Connect() (*redis.Client, error) {
 	defer cancel()
 
 	if err := client.Ping(ctx).Err(); err != nil {
-		fmt.Printf("Redis unavailable at startup (%s): %v\n", addr, err)
-		return client, nil
+		log.Printf("Redis unavailable at startup (%s): %v", addr, err)
 	}
-
-	fmt.Println("Connected to Redis")
 
 	return client, nil
 }
 
 type ReportCache struct {
-	client *redis.Client
+	client   *redis.Client
+	counters *cacheCounters
 }
 
 const reportCacheTTL = 30 * time.Second
 
 type BudgetCache struct {
-	client *redis.Client
+	client  *redis.Client
+	metrics *Metrics
 }
 
 const budgetCacheTTL = 30 * time.Second
 
-func NewReportCache(client *redis.Client) *ReportCache {
-	return &ReportCache{client: client}
+func NewReportCache(client *redis.Client, metrics *Metrics) *ReportCache {
+	return &ReportCache{client: client, counters: &metrics.report}
 }
 
-func NewBudgetCache(client *redis.Client) *BudgetCache {
-	return &BudgetCache{client: client}
+func NewBudgetCache(client *redis.Client, metrics *Metrics) *BudgetCache {
+	return &BudgetCache{client: client, metrics: metrics}
 }
 
 func (c *BudgetCache) GetBudgets(ctx context.Context, ownerID int64) ([]domain.Budget, bool) {
 	if c == nil || c.client == nil {
-		fmt.Println("cache: Redis is not initialized, get data from db")
 		return nil, false
 	}
 
@@ -89,28 +88,27 @@ func (c *BudgetCache) GetBudgets(ctx context.Context, ownerID int64) ([]domain.B
 	defer cancel()
 	data, err := c.client.Get(cacheCtx, cacheKey).Bytes()
 	if errors.Is(err, redis.Nil) {
-		fmt.Println("cache miss:", cacheKey)
+		c.metrics.budget.misses.Add(1)
 		return nil, false
 	}
 
 	if err != nil {
-		fmt.Println("cache: error getting data from Redis, get data from db:", err)
+		c.metrics.budget.readErrors.Add(1)
 		return nil, false
 	}
 
 	var cached []domain.Budget
 	if err := json.Unmarshal(data, &cached); err != nil {
-		fmt.Println("cache: could not parse cached budgets, get data from db:", cacheKey, err)
+		c.metrics.budget.readErrors.Add(1)
 		return nil, false
 	}
 
-	fmt.Println("cache hit:", cacheKey)
+	c.metrics.budget.hits.Add(1)
 	return cached, true
 }
 
 func (c *ReportCache) Get(ctx context.Context, ownerID, version int64, from, to string) (domain.Report, bool) {
 	if c == nil || c.client == nil {
-		fmt.Println("cache: Redis is not initialized, get data from db")
 		return domain.Report{}, false
 	}
 
@@ -120,48 +118,41 @@ func (c *ReportCache) Get(ctx context.Context, ownerID, version int64, from, to 
 	defer cancel()
 	data, err := c.client.Get(cacheCtx, cacheKey).Bytes()
 	if errors.Is(err, redis.Nil) {
-		fmt.Println("cache miss:", cacheKey)
+		c.counters.misses.Add(1)
 		return domain.Report{}, false
 	}
 
 	if err != nil {
-		fmt.Println("cache: error getting data from Redis, get data from db:", err)
+		c.counters.readErrors.Add(1)
 		return domain.Report{}, false
 	}
 
 	var cached domain.Report
-	if err := json.Unmarshal(data, &cached); err != nil {
-		fmt.Println("cache: could not parse cached report, get data from db:", cacheKey, err)
-		return domain.Report{}, false
-	}
-	if cached.Categories == nil {
-		fmt.Println("cache miss:", cacheKey)
+	if err := json.Unmarshal(data, &cached); err != nil || cached.Categories == nil {
+		c.counters.readErrors.Add(1)
 		return domain.Report{}, false
 	}
 
-	fmt.Println("cache hit:", cacheKey)
+	c.counters.hits.Add(1)
 	return cached, true
 }
 
 func (c *ReportCache) Set(ctx context.Context, ownerID, version int64, report domain.Report) {
 	if c == nil || c.client == nil {
-		fmt.Println("cache: Redis is not initialized, skip cache write")
 		return
 	}
 
 	cacheKey := reportKey(ownerID, version, report.StartDate, report.EndDate)
 	data, err := json.Marshal(report)
 	if err != nil {
-		fmt.Println("cache: could not serialize report:", err)
+		c.counters.writeErrors.Add(1)
 		return
 	}
 	cacheCtx, cancel := context.WithTimeout(ctx, redisTimeout)
 	defer cancel()
 	if err := c.client.Set(cacheCtx, cacheKey, data, reportCacheTTL).Err(); err != nil {
-		fmt.Println("cache: could not write to Redis:", err)
-		return
+		c.counters.writeErrors.Add(1)
 	}
-	fmt.Println("cache set:", cacheKey, "TTL", reportCacheTTL)
 }
 
 func reportKey(ownerID, version int64, from, to string) string {
@@ -170,13 +161,12 @@ func reportKey(ownerID, version int64, from, to string) string {
 
 func (c *BudgetCache) SetBudgets(ctx context.Context, ownerID int64, budgets []domain.Budget) {
 	if c == nil || c.client == nil {
-		fmt.Println("cache: Redis is not initialized, skip cache write")
 		return
 	}
 
 	data, err := json.Marshal(budgets)
 	if err != nil {
-		fmt.Println("cache: could not serialize budgets:", err)
+		c.metrics.budget.writeErrors.Add(1)
 		return
 	}
 
@@ -184,15 +174,12 @@ func (c *BudgetCache) SetBudgets(ctx context.Context, ownerID int64, budgets []d
 	cacheCtx, cancel := context.WithTimeout(ctx, redisTimeout)
 	defer cancel()
 	if err := c.client.Set(cacheCtx, cacheKey, data, budgetCacheTTL).Err(); err != nil {
-		fmt.Println("cache: could not write to Redis:", err)
-		return
+		c.metrics.budget.writeErrors.Add(1)
 	}
-	fmt.Println("cache set:", cacheKey, "TTL", budgetCacheTTL)
 }
 
 func (c *BudgetCache) DeleteBudgets(ctx context.Context, ownerID int64) {
 	if c == nil || c.client == nil {
-		fmt.Println("cache: Redis is not initialized, skip cache delete")
 		return
 	}
 	cacheKey := fmt.Sprintf("budgets:owner:%d", ownerID)
@@ -200,6 +187,6 @@ func (c *BudgetCache) DeleteBudgets(ctx context.Context, ownerID int64) {
 	cacheCtx, cancel := context.WithTimeout(ctx, redisTimeout)
 	defer cancel()
 	if err := c.client.Del(cacheCtx, cacheKey).Err(); err != nil {
-		fmt.Printf("cache: could not delete %s from Redis: %v\n", cacheKey, err)
+		c.metrics.budgetInvalidationErrors.Add(1)
 	}
 }

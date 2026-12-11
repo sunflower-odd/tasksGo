@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
+
 	"ledger/internal/cache"
 	"ledger/internal/db"
 	"ledger/internal/domain"
@@ -12,6 +14,10 @@ import (
 )
 
 func New(ctx context.Context) (service.FinanceService, func() error, error) {
+	return NewWithCacheMetrics(ctx, &cache.Metrics{})
+}
+
+func NewWithCacheMetrics(ctx context.Context, metrics *cache.Metrics) (service.FinanceService, func() error, error) {
 	conn, err := db.Connect(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("init ledger: %w", err)
@@ -21,10 +27,10 @@ func New(ctx context.Context) (service.FinanceService, func() error, error) {
 	var budgetCache domain.BudgetCache
 	redisConn, err := cache.Connect()
 	if err != nil {
-		fmt.Printf("redis unavailable, working without cache: %v", err)
+		log.Printf("Redis configuration error, working without cache: %v", err)
 	} else {
-		reportCache = cache.NewReportCache(redisConn)
-		budgetCache = cache.NewBudgetCache(redisConn)
+		reportCache = cache.NewReportCache(redisConn, metrics)
+		budgetCache = cache.NewBudgetCache(redisConn, metrics)
 	}
 
 	budgetRepo := pg.NewBudgetRepo(conn)

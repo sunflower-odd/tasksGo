@@ -67,7 +67,7 @@ func TestReportVersionAcrossLedgerInstances(t *testing.T) {
 		_, _ = secondDB.Exec("DELETE FROM budgets WHERE owner_id=$1", ownerID)
 		_, _ = secondDB.Exec("DELETE FROM report_versions WHERE owner_id=$1", ownerID)
 	})
-	redisReports := cache.NewReportCache(client)
+	redisReports := cache.NewReportCache(client, &cache.Metrics{})
 	delayed := delayedReportCache{
 		ReportCache: redisReports,
 		pending:     make(chan struct{}),

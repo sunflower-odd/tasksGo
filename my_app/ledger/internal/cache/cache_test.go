@@ -3,6 +3,8 @@ package cache
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
 	"time"
@@ -37,7 +39,7 @@ func checkCacheTTL(t *testing.T, ctx context.Context, client *redis.Client, key 
 
 func TestReportCacheRoundTripTTLAndVersionIsolation(t *testing.T) {
 	client, ctx := redisForTest(t)
-	reports := NewReportCache(client)
+	reports := NewReportCache(client, &Metrics{})
 	firstOwner := time.Now().UnixNano()
 	secondOwner := firstOwner + 1
 	const version int64 = 7
@@ -75,7 +77,7 @@ func TestReportCacheRoundTripTTLAndVersionIsolation(t *testing.T) {
 
 func TestBudgetCacheRoundTripTTLAndOwnerDeletion(t *testing.T) {
 	client, ctx := redisForTest(t)
-	budgets := NewBudgetCache(client)
+	budgets := NewBudgetCache(client, &Metrics{})
 	firstOwner := time.Now().UnixNano()
 	secondOwner := firstOwner + 1
 	t.Cleanup(func() {
@@ -102,4 +104,49 @@ func TestBudgetCacheRoundTripTTLAndOwnerDeletion(t *testing.T) {
 	got, found = budgets.GetBudgets(ctx, secondOwner)
 	require.True(t, found)
 	require.Equal(t, second, got)
+}
+
+func TestCacheMetrics(t *testing.T) {
+	client, ctx := redisForTest(t)
+	metrics := &Metrics{}
+	reports := NewReportCache(client, metrics)
+	budgets := NewBudgetCache(client, metrics)
+	ownerID := time.Now().UnixNano()
+	const version int64 = 1
+	const from, to = "2026-10-01", "2026-10-31"
+
+	_, found := reports.Get(ctx, ownerID, version, from, to)
+	require.False(t, found)
+	report := domain.Report{StartDate: from, EndDate: to, Categories: map[string]domain.CategoryBudget{}}
+	reports.Set(ctx, ownerID, version, report)
+	_, found = reports.Get(ctx, ownerID, version, from, to)
+	require.True(t, found)
+	require.NoError(t, client.Set(ctx, reportKey(ownerID, version, from, to), "invalid JSON", reportCacheTTL).Err())
+	_, found = reports.Get(ctx, ownerID, version, from, to)
+	require.False(t, found)
+
+	_, found = budgets.GetBudgets(ctx, ownerID)
+	require.False(t, found)
+	budgetList := []domain.Budget{{Category: "food", Limit: 100}}
+	budgets.SetBudgets(ctx, ownerID, budgetList)
+	_, found = budgets.GetBudgets(ctx, ownerID)
+	require.True(t, found)
+	budgets.DeleteBudgets(ctx, ownerID)
+
+	closedClient := redis.NewClient(&redis.Options{Addr: os.Getenv("REDIS_TEST_ADDR")})
+	require.NoError(t, closedClient.Close())
+	unavailable := NewBudgetCache(closedClient, metrics)
+	_, found = unavailable.GetBudgets(ctx, ownerID)
+	require.False(t, found)
+	unavailable.SetBudgets(ctx, ownerID, budgetList)
+	unavailable.DeleteBudgets(ctx, ownerID)
+
+	response := httptest.NewRecorder()
+	metrics.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	require.Equal(t, "application/json", response.Header().Get("Content-Type"))
+	require.JSONEq(t, `{
+		"report": {"hit": 1, "miss": 1, "error": 1, "write_errors": 0},
+		"budget": {"hit": 1, "miss": 1, "error": 1, "write_errors": 1},
+		"budget_invalidation_errors": 1
+	}`, response.Body.String())
 }

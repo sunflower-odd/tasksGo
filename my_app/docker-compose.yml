@@ -27,6 +27,8 @@ services:
 
   ledger:
     build: ./ledger
+    ports:
+      - "127.0.0.1:${LEDGER_METRICS_HOST_PORT:-9091}:9091"
     environment:
       DATABASE_URL: &database-url "${COMPOSE_DATABASE_URL:-postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-cashapp}?sslmode=disable}"
       LEDGER_PORT: ${LEDGER_PORT:-50051}

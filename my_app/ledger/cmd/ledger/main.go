@@ -4,25 +4,25 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"log"
+	"os"
+
 	"ledger"
 	"ledger/internal/app"
-
-	"os"
 )
 
 func main() {
 	const ownerID int64 = 1
 
-	fmt.Println("Ledger service started")
+	log.Print("Ledger service started")
 
 	ctx := context.Background()
 	svc, closeFn, err := app.New(ctx)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Could not init ledger: %v\n", err)
-		os.Exit(1)
+		log.Fatalf("Could not init ledger: %v", err)
 	}
 	defer closeFn()
-	fmt.Println("Connected to database")
+	log.Print("Connected to database")
 
 	tx := ledger.Transaction{
 		ID:       10,
@@ -38,15 +38,15 @@ func main() {
 	}
 
 	if err := ledger.CheckValid(tx); err != nil {
-		fmt.Println("Transaction validation failed:", err)
+		log.Println("Transaction validation failed:", err)
 	} else {
-		fmt.Println("Transaction is valid")
+		log.Print("Transaction is valid")
 	}
 
 	if err := ledger.CheckValid(budget); err != nil {
-		fmt.Println("Budget validation failed:", err)
+		log.Println("Budget validation failed:", err)
 	} else {
-		fmt.Println("Budget is valid")
+		log.Print("Budget is valid")
 	}
 
 	for _, budget := range []ledger.Budget{
@@ -55,14 +55,14 @@ func main() {
 		{Category: "furniture", Limit: 200000, Period: "2026/10"},
 	} {
 		if err := svc.SetBudget(ctx, ownerID, budget); err != nil {
-			fmt.Printf("Could not set budget for %q: %v\n", budget.Category, err)
+			log.Printf("Could not set budget for %q: %v", budget.Category, err)
 			return
 		}
 	}
 
 	f, err := os.Open("budgets.json")
 	if err != nil {
-		fmt.Println("file can not be open:", err)
+		log.Println("file can not be open:", err)
 		return
 	}
 	defer f.Close()
@@ -70,13 +70,13 @@ func main() {
 	err = ledger.LoadBudgets(ctx, svc, ownerID, bufio.NewReader(f))
 
 	if err != nil {
-		fmt.Println("file can not be read:", err)
+		log.Println("file can not be read:", err)
 		return
 	}
 
 	transactions, err := svc.ListTransactions(ctx, ownerID)
 	if err != nil {
-		fmt.Println("Could not list transactions:", err)
+		log.Println("Could not list transactions:", err)
 		return
 	}
 
@@ -95,12 +95,12 @@ func main() {
 			}
 		}
 		if exists {
-			fmt.Printf("Transaction already exists: %s, %s, %.2f\n", tx.Date, tx.Category, tx.Amount)
+			log.Printf("Transaction already exists: %s, %s, %.2f", tx.Date, tx.Category, tx.Amount)
 			continue
 		}
 		created, err := svc.AddTransaction(ctx, ownerID, tx)
 		if err != nil {
-			fmt.Println("Transaction has been rejected:", err)
+			log.Println("Transaction has been rejected:", err)
 			continue
 		}
 		transactions = append(transactions, created)
@@ -111,7 +111,7 @@ func main() {
 	for i := 0; i < 2; i++ {
 		report, err := svc.GetReportSummary(ctx, ownerID, "2026-10-01", "2026-10-31")
 		if err != nil {
-			fmt.Println("Could not get report:", err)
+			log.Println("Could not get report:", err)
 			continue
 		}
 		fmt.Printf("Report %d: %+v\n", i+1, report)

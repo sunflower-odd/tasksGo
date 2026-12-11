@@ -135,7 +135,7 @@ func TestReportFallsBackWhenRedisIsUnavailable(t *testing.T) {
 		},
 	}
 
-	svc := New(nil, nil, repo, rediscache.NewReportCache(client), nil)
+	svc := New(nil, nil, repo, rediscache.NewReportCache(client, &rediscache.Metrics{}), nil)
 	got, err := svc.GetReportSummary(ctx, reportTestOwnerID, want.StartDate, want.EndDate)
 	require.NoError(t, err)
 	require.Equal(t, want, got)
